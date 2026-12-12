@@ -14,6 +14,8 @@ const shim = {
       () => ({ path: join(root, "standalone/sdk-package/fields.ts") }));
     build.onResolve({ filter: /^@hatch\/space-sdk$/ },
       () => ({ path: join(root, "standalone/sdk-package/index.ts") }));
+    build.onResolve({ filter: /^@space\/privileged$/ },
+      () => ({ path: join(root, "server/src/privileged.ts") }));
     // fields 宏在独立版不需要：去掉 macro 属性，运行时走空属性代理
     build.onLoad({ filter: /\.(ts|tsx)$/ }, async (args) => {
       if (!args.path.includes(join("client", "src"))) return undefined;
