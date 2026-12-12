@@ -8,7 +8,7 @@
     "tsBuildInfoFile": "./.tsbuildinfo.client",
     "paths": {
       "@space/server/*": ["../server/src/*"],
-      "@space/privileged": ["../server/.generated/privileged.contract"]
+      "@space/privileged": ["../server/src/privileged.ts"]
     }
   },
   "include": ["src/**/*", "../server/src/**/*"]
