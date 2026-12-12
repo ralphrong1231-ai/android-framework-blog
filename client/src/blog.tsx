@@ -1,0 +1,881 @@
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, type ApiResponse } from "./api";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
+
+const FIELDS = actionFields<typeof Actions>();
+import { MODULES } from "./data/modules";
+
+export type Article = ApiResponse<typeof api, "getBlog">["articles"][number];
+export type BlogUser = { id: number; username: string; role: string };
+
+export function fmtDate(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso.slice(0, 10)
+    : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export function BlogTitle({ eyebrow, title, desc }: { eyebrow?: string; title: string; desc?: string }) {
+  return (
+    <div className="mb-6">
+      {eyebrow && <p className="eyebrow mb-1.5">{eyebrow}</p>}
+      <h1 className="display-tight text-[28px] leading-[1.25]">{title}</h1>
+      {desc && <p className="mt-2 max-w-[640px] text-sm leading-relaxed text-[var(--ink-subtle)]">{desc}</p>}
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="block">
+      <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">{label}</span>
+      {children}
+    </label>
+  );
+}
+function ErrorText({ text }: { text: string }) {
+  if (!text) return null;
+  return <p role="alert" className="text-sm font-medium" style={{ color: "var(--danger)" }}>{text}</p>;
+}
+
+/* ---------- Markdown 安全渲染（不注入原始 HTML） ---------- */
+function inline(text: string, keyPrefix: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)\s]+\)|\*[^*]+\*)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let i = 0;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) nodes.push(text.slice(last, m.index));
+    const tok = m[0];
+    const key = `${keyPrefix}-${i++}`;
+    if (tok.startsWith("`")) {
+      nodes.push(<code key={key} className="mono rounded px-1 py-px"
+        style={{ background: "var(--surface2)", color: "var(--ink)", overflowWrap: "anywhere" }}>
+        {tok.slice(1, -1)}</code>);
+    } else if (tok.startsWith("**")) {
+      nodes.push(<strong key={key} style={{ color: "var(--ink)" }}>{tok.slice(2, -2)}</strong>);
+    } else if (tok.startsWith("[")) {
+      const close = tok.indexOf("](");
+      const label = tok.slice(1, close);
+      const url = tok.slice(close + 2, -1);
+      if (/^https?:\/\//.test(url)) {
+        nodes.push(<a key={key} href={url} target="_blank" rel="noreferrer"
+          style={{ color: "var(--accent-hover)", textDecoration: "underline" }}>{label}</a>);
+      } else nodes.push(label);
+    } else {
+      nodes.push(<em key={key}>{tok.slice(1, -1)}</em>);
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+export function Markdown({ text }: { text: string }) {
+  const blocks = useMemo(() => {
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const out: ReactNode[] = [];
+    let i = 0;
+    let k = 0;
+    while (i < lines.length) {
+      const line = lines[i] ?? "";
+      const trimmed = line.trim();
+      if (!trimmed) { i++; continue; }
+      if (trimmed.startsWith("```")) {
+        const buf: string[] = [];
+        i++;
+        while (i < lines.length && !(lines[i] ?? "").trim().startsWith("```")) buf.push(lines[i++] ?? "");
+        i++;
+        out.push(<pre key={k++} className="mono overflow-x-auto rounded-lg p-4 text-[13px] leading-relaxed"
+          style={{ background: "var(--surface1)", border: "1px solid var(--hairline)", color: "var(--ink-muted)" }}>
+          {buf.join("\n")}</pre>);
+        continue;
+      }
+      const heading = trimmed.match(/^(#{1,4})\s+(.*)$/);
+      if (heading) {
+        const level = (heading[1] ?? "#").length;
+        const cls = level <= 2 ? "display-tight mt-8 text-[21px]" : "display-tight mt-6 text-[17px]";
+        out.push(<h2 key={k++} className={cls}>{inline(heading[2] ?? "", `h${k}`)}</h2>);
+        i++;
+        continue;
+      }
+      if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
+        out.push(<hr key={k++} style={{ borderColor: "var(--hairline)" }} />);
+        i++;
+        continue;
+      }
+      if (trimmed.startsWith("|") && (lines[i + 1] ?? "").includes("---")) {
+        const splitRow = (r: string) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+        const head = splitRow(line);
+        i += 2;
+        const rows: string[][] = [];
+        while (i < lines.length && (lines[i] ?? "").trim().startsWith("|")) rows.push(splitRow(lines[i++] ?? ""));
+        out.push(
+          <div key={k++} className="overflow-x-auto rounded-lg" style={{ border: "1px solid var(--hairline)" }}>
+            <table className="w-full text-sm">
+              <thead><tr style={{ background: "var(--surface2)" }}>
+                {head.map((h, ci) => <th key={ci} className="px-3 py-2 text-left font-medium">{inline(h, `th${k}-${ci}`)}</th>)}
+              </tr></thead>
+              <tbody>{rows.map((row, ri) => (
+                <tr key={ri} style={{ borderTop: "1px solid var(--hairline)" }}>
+                  {row.map((cell, ci) => (
+                    <td key={ci} className="px-3 py-2 align-top leading-relaxed text-[var(--ink-muted)]">
+                      {inline(cell, `td${k}-${ri}-${ci}`)}</td>
+                  ))}
+                </tr>))}
+              </tbody>
+            </table>
+          </div>);
+        continue;
+      }
+      if (/^[-*]\s+/.test(trimmed) || /^\d+[.)]\s+/.test(trimmed)) {
+        const ordered = /^\d+[.)]\s+/.test(trimmed);
+        const items: string[] = [];
+        while (i < lines.length && (/^[-*]\s+/.test((lines[i] ?? "").trim()) || /^\d+[.)]\s+/.test((lines[i] ?? "").trim()))) {
+          items.push((lines[i] ?? "").trim().replace(/^([-*]|\d+[.)])\s+/, ""));
+          i++;
+        }
+        const ListTag = ordered ? "ol" : "ul";
+        out.push(<ListTag key={k++} className="space-y-1.5 pl-5" style={{ listStyle: ordered ? "decimal" : "disc" }}>
+          {items.map((item, ii) => (
+            <li key={ii} className="reading">{inline(item, `li${k}-${ii}`)}</li>
+          ))}
+        </ListTag>);
+        continue;
+      }
+      if (trimmed.startsWith(">")) {
+        const buf: string[] = [];
+        while (i < lines.length && (lines[i] ?? "").trim().startsWith(">")) {
+          buf.push((lines[i] ?? "").trim().replace(/^>\s?/, ""));
+          i++;
+        }
+        out.push(<blockquote key={k++} className="rounded-r-lg py-1 pl-4"
+          style={{ borderLeft: "3px solid var(--accent)", background: "var(--surface1)" }}>
+          <p className="reading">{inline(buf.join(" "), `bq${k}`)}</p>
+        </blockquote>);
+        continue;
+      }
+      const buf = [trimmed];
+      i++;
+      while (i < lines.length) {
+        const next = (lines[i] ?? "").trim();
+        if (!next || /^(#{1,4}\s|```|[-*]\s|\d+[.)]\s|>|\|)/.test(next)) break;
+        buf.push(next);
+        i++;
+      }
+      out.push(<p key={k++} className="reading">{inline(buf.join(" "), `p${k}`)}</p>);
+    }
+    return out;
+  }, [text]);
+  return <div className="space-y-4">{blocks}</div>;
+}
+
+/* ---------- 文章列表 / 详情 ---------- */
+export function ArticleRow({ article, onOpen }: { article: Article; onOpen: () => void }) {
+  return (
+    <button type="button" onClick={onOpen}
+      className="row-hover block w-full rounded-lg px-2 py-4 text-left"
+      style={{ borderBottom: "1px solid var(--hairline)" }}>
+      <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-subtle)]">
+        <span className="mono">{fmtDate(article.createdAt)}</span>
+        <span className="badge">{article.category}</span>
+        {article.status === "draft" && <span className="badge" style={{ color: "var(--danger)" }}>草稿</span>}
+        {article.tags.slice(0, 3).map((t) => <span key={t}>#{t}</span>)}
+      </span>
+      <span className="mt-1.5 block text-[17px] font-medium leading-relaxed">{article.title}</span>
+      {article.summary && (
+        <span className="mt-1 line-clamp-2 block text-sm leading-relaxed text-[var(--ink-subtle)]">
+          {article.summary}
+        </span>
+      )}
+    </button>
+  );
+}
+
+export function ArticlesPage({ articles, isAdmin, initialFilter, onOpen, onNew }: {
+  articles: Article[];
+  isAdmin: boolean;
+  initialFilter: string;
+  onOpen: (id: number) => void;
+  onNew: () => void;
+}) {
+  const [filter, setFilter] = useState(initialFilter || "全部");
+  const categories = useMemo(() => [...new Set(articles.map((a) => a.category))], [articles]);
+  const list = articles.filter((a) =>
+    filter === "全部" || a.category === filter || a.tags.includes(filter.replace(/^#/, "")));
+  return (
+    <div className="fade-in">
+      <BlogTitle eyebrow="Suzuki 的博客" title="文章"
+        desc="AOSP / Framework 项目实战与故障复盘。点开读全文；管理员登录后可直接在这里新增、编辑、删除。" />
+      <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="按分类筛选文章">
+        {["全部", ...categories].map((c) => (
+          <button key={c} type="button" aria-pressed={filter === c} onClick={() => setFilter(c)}
+            className="min-h-0 rounded-full px-3 py-1.5 text-sm font-medium"
+            style={filter === c
+              ? { background: "var(--surface3)", color: "var(--ink)", border: "1px solid var(--hairline-strong)" }
+              : { background: "var(--surface1)", color: "var(--ink-subtle)", border: "1px solid var(--hairline)" }}>
+            {c}
+          </button>
+        ))}
+        {isAdmin && (
+          <button type="button" onClick={onNew} className="btn-primary ml-auto">＋ 写新文章</button>
+        )}
+      </div>
+      {filter !== "全部" && !categories.includes(filter) && (
+        <p className="mb-2 text-sm text-[var(--ink-subtle)]">
+          标签筛选：{filter}
+          <button type="button" onClick={() => setFilter("全部")} className="ml-2 font-medium"
+            style={{ color: "var(--accent-hover)" }}>清除</button>
+        </p>
+      )}
+      <div>
+        {list.map((a) => <ArticleRow key={a.id} article={a} onOpen={() => onOpen(a.id)} />)}
+        {list.length === 0 && (
+          <p className="py-16 text-center text-sm text-[var(--ink-subtle)]">
+            这个分类下还没有文章{isAdmin ? "，点「写新文章」发第一篇" : ""}。
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ArticlePage({ article, isAdmin, favorited, onToggleFav, onEdit, onDelete, onBack }: {
+  article: Article;
+  isAdmin: boolean;
+  favorited: boolean;
+  onToggleFav: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onBack: () => void;
+}) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  return (
+    <article className="fade-in mx-auto max-w-[760px]">
+      <button type="button" onClick={onBack}
+        className="mb-5 flex min-h-0 items-center gap-1.5 text-sm text-[var(--ink-subtle)]">
+        ← 文章列表
+      </button>
+      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-subtle)]">
+        <span className="badge">{article.category}</span>
+        {article.status === "draft" && <span className="badge" style={{ color: "var(--danger)" }}>草稿（仅管理员可见）</span>}
+        <span>{article.author} · {fmtDate(article.createdAt)}</span>
+        {article.tags.map((t) => <span key={t}>#{t}</span>)}
+      </div>
+      <h1 className="display-tight mt-3 text-[27px] leading-[1.35] sm:text-[31px]">{article.title}</h1>
+      {article.summary && (
+        <p className="mt-3 text-[15px] leading-[1.8] text-[var(--ink-subtle)]">{article.summary}</p>
+      )}
+      <div className="mt-5 flex flex-wrap gap-2">
+        <button type="button" aria-pressed={favorited} onClick={onToggleFav} className="btn-secondary">
+          {favorited ? "★ 已收藏" : "☆ 收藏"}
+        </button>
+        {article.sourceUrl && (
+          <a href={article.sourceUrl} target="_blank" rel="noreferrer"
+            className="btn-secondary inline-flex items-center">原文（Ra Android Notes）↗</a>
+        )}
+        {isAdmin && <button type="button" onClick={onEdit} className="btn-secondary">编辑</button>}
+        {isAdmin && !confirmDelete && (
+          <button type="button" onClick={() => setConfirmDelete(true)} className="btn-secondary"
+            style={{ color: "var(--danger)" }}>删除</button>
+        )}
+        {isAdmin && confirmDelete && (
+          <>
+            <button type="button" onClick={onDelete} className="btn-primary"
+              style={{ background: "var(--danger)" }}>确认删除这篇文章</button>
+            <button type="button" onClick={() => setConfirmDelete(false)} className="btn-secondary">取消</button>
+          </>
+        )}
+      </div>
+      <div className="mt-8">
+        <Markdown text={article.body} />
+      </div>
+    </article>
+  );
+}
+
+export interface ArticleFormValues {
+  title: string; category: string; tags: string[]; summary: string;
+  body: string; status: "draft" | "published"; sourceUrl: string;
+}
+
+export function ArticleEditor({ article, saving, error, onSave, onCancel }: {
+  article: Article | null;
+  saving: boolean;
+  error: string;
+  onSave: (values: ArticleFormValues) => void;
+  onCancel: () => void;
+}) {
+  const [title, setTitle] = useState(article?.title ?? "");
+  const [category, setCategory] = useState(article?.category ?? "项目实战");
+  const [tags, setTags] = useState((article?.tags ?? []).join("，"));
+  const [summary, setSummary] = useState(article?.summary ?? "");
+  const [body, setBody] = useState(article?.body ?? "");
+  const [status, setStatus] = useState<"draft" | "published">(
+    article?.status === "published" ? "published" : "draft");
+  const [sourceUrl, setSourceUrl] = useState(article?.sourceUrl ?? "");
+  const [preview, setPreview] = useState(false);
+  const [localError, setLocalError] = useState("");
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) { setLocalError("标题不能为空"); return; }
+    if (status === "published" && !body.trim()) { setLocalError("发布前请先写正文"); return; }
+    setLocalError("");
+    onSave({
+      title: title.trim(), category: category.trim() || "未分类",
+      tags: tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
+      summary: summary.trim(), body, status, sourceUrl: sourceUrl.trim(),
+    });
+  };
+
+  return (
+    <form onSubmit={submit} className="fade-in mx-auto max-w-[820px] space-y-4">
+      <BlogTitle eyebrow="管理员" title={article ? "编辑文章" : "写新文章"}
+        desc="Markdown 写作，可切换预览。草稿只有管理员看得见，发布后所有访客可见。" />
+      <Field label="标题">
+        <input {...FIELDS.saveArticle.title} aria-label="文章标题" value={title} onChange={(e) => setTitle(e.target.value)}
+          placeholder="例如：Binder 死锁排查复盘" className="input w-full" />
+      </Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="分类">
+          <input {...FIELDS.saveArticle.category} aria-label="文章分类" value={category} onChange={(e) => setCategory(e.target.value)}
+            placeholder="项目实战 / 故障复盘 / Framework 原理" className="input w-full" />
+        </Field>
+        <Field label="标签（逗号分隔）">
+          <input aria-label="文章标签" value={tags} onChange={(e) => setTags(e.target.value)}
+            placeholder="AOSP，SELinux" className="input w-full" />
+        </Field>
+      </div>
+      <Field label="摘要（列表页显示）">
+        <textarea {...FIELDS.saveArticle.summary} aria-label="文章摘要" value={summary} onChange={(e) => setSummary(e.target.value)}
+          rows={2} className="input w-full" />
+      </Field>
+      <div>
+        <div className="mb-1 flex items-center gap-2">
+          <span className="text-xs font-medium text-[var(--ink-subtle)]">正文（Markdown）</span>
+          <button type="button" aria-pressed={preview} onClick={() => setPreview(!preview)}
+            className="ml-auto min-h-0 rounded-full px-3 py-1 text-[13px] font-medium"
+            style={{ background: "var(--surface2)", border: "1px solid var(--hairline)", color: "var(--ink)" }}>
+            {preview ? "回到编辑" : "预览"}
+          </button>
+        </div>
+        {preview ? (
+          <div className="panel min-h-[320px] p-5">
+            {body.trim() ? <Markdown text={body} />
+              : <p className="text-sm text-[var(--ink-subtle)]">正文还是空的。</p>}
+          </div>
+        ) : (
+          <textarea {...FIELDS.saveArticle.body} aria-label="文章正文" value={body} onChange={(e) => setBody(e.target.value)}
+            rows={18} placeholder={"## 问题\n\n先写现象…\n\n## 根因\n\n…\n\n## 修复\n\n```java\n// 关键代码\n```"}
+            className="input mono w-full" style={{ fontSize: 14, lineHeight: 1.7 }} />
+        )}
+      </div>
+      <Field label="原文链接（可选）">
+        <input {...FIELDS.saveArticle.sourceUrl} aria-label="原文链接" value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)}
+          placeholder="https://…" className="input w-full" />
+      </Field>
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="发布状态">
+        {([["draft", "存草稿"], ["published", "发布"]] as const).map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={status === value}
+            onClick={() => setStatus(value)}
+            className="min-h-0 rounded-full px-3.5 py-1.5 text-sm font-medium"
+            style={status === value
+              ? { background: "var(--surface3)", color: "var(--ink)", border: "1px solid var(--hairline-strong)" }
+              : { background: "var(--surface1)", color: "var(--ink-subtle)", border: "1px solid var(--hairline)" }}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <ErrorText text={localError || error} />
+      <div className="flex gap-2">
+        <button type="submit" disabled={saving} className="btn-primary flex-1 py-3">
+          {saving ? "保存中…" : status === "published" ? "保存并发布" : "保存草稿"}
+        </button>
+        <button type="button" onClick={onCancel} className="btn-secondary px-5">取消</button>
+      </div>
+    </form>
+  );
+}
+
+/* ---------- 分类 / 标签 / 关于 ---------- */
+export function CategoriesPage({ articles, onPick }: {
+  articles: Article[];
+  onPick: (filter: string) => void;
+}) {
+  const categories = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of articles) map.set(a.category, (map.get(a.category) ?? 0) + 1);
+    return [...map.entries()].sort((a, b) => b[1] - a[1]);
+  }, [articles]);
+  const tags = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of articles) for (const t of a.tags) map.set(t, (map.get(t) ?? 0) + 1);
+    return [...map.entries()].sort((a, b) => b[1] - a[1]);
+  }, [articles]);
+  return (
+    <div className="fade-in">
+      <BlogTitle eyebrow="归档" title="分类与标签" desc={`共 ${articles.length} 篇文章。`} />
+      <h2 className="display-tight mb-2 text-lg">分类</h2>
+      <div>
+        {categories.map(([name, count]) => (
+          <button key={name} type="button" onClick={() => onPick(name)}
+            className="row-hover flex w-full items-center gap-2 rounded-lg px-2 py-3 text-left"
+            style={{ borderBottom: "1px solid var(--hairline)" }}>
+            <span className="flex-1 text-[15px] font-medium">{name}</span>
+            <span className="mono text-xs text-[var(--ink-subtle)]">{count} 篇</span>
+          </button>
+        ))}
+      </div>
+      <h2 className="display-tight mb-3 mt-10 text-lg">标签</h2>
+      <div className="flex flex-wrap gap-1.5">
+        {tags.map(([name, count]) => (
+          <button key={name} type="button" onClick={() => onPick(`#${name}`)}
+            className="min-h-0 rounded-full px-3 py-1.5 text-sm"
+            style={{ background: "var(--surface1)", border: "1px solid var(--hairline)", color: "var(--ink-muted)" }}>
+            #{name} <span className="mono text-xs text-[var(--ink-tertiary)]">{count}</span>
+          </button>
+        ))}
+        {tags.length === 0 && <p className="text-sm text-[var(--ink-subtle)]">还没有标签。</p>}
+      </div>
+    </div>
+  );
+}
+
+export function AboutPage({ articleCount, kpTotal, onArticles, onColumn }: {
+  articleCount: number;
+  kpTotal: number;
+  onArticles: () => void;
+  onColumn: () => void;
+}) {
+  return (
+    <div className="fade-in mx-auto max-w-[760px]">
+      <BlogTitle eyebrow="关于" title="Suzuki" />
+      <div className="panel p-5 sm:p-6" style={{ borderRadius: 16 }}>
+        <p className="text-[16px] leading-[1.85] text-[var(--ink)]">
+          Android 系统工程师，近 3 年 AOSP / Framework 开发，主要在 Android 8.1 与 13 上做系统定制：
+          运行时权限与 PMS/AMS 改造、Sensor 接入、SELinux 节点权限、SystemUI 定制、系统服务守护与保活。
+        </p>
+        <p className="mt-3 text-[15px] leading-[1.85] text-[var(--ink-muted)]">
+          这个博客记录真实项目里踩过的坑和解法：故障先写现象，再写根因，最后写修复与验证。
+          「Android Framework 面试学习」专栏把三场真实面试的 77 道题和 {kpTotal} 个知识点整理成
+          精简 / 全面 / 详解三档，边学边打勾。
+        </p>
+        <div className="mt-5 flex flex-wrap gap-2">
+          <span className="badge">AOSP</span><span className="badge">Framework</span>
+          <span className="badge">PMS / AMS</span><span className="badge">Sensor</span>
+          <span className="badge">SELinux</span><span className="badge">SystemUI</span>
+        </div>
+      </div>
+      <div className="mt-4 grid grid-cols-2 gap-3">
+        <button type="button" onClick={onArticles} className="panel row-hover p-5 text-left">
+          <p className="display-tight mono text-3xl">{articleCount}</p>
+          <p className="mt-1 text-sm text-[var(--ink-subtle)]">博客文章 →</p>
+        </button>
+        <button type="button" onClick={onColumn} className="panel row-hover p-5 text-left">
+          <p className="display-tight mono text-3xl">{kpTotal}</p>
+          <p className="mt-1 text-sm text-[var(--ink-subtle)]">专栏知识点 →</p>
+        </button>
+      </div>
+      <p className="mt-6 text-sm leading-relaxed text-[var(--ink-subtle)]">
+        更早的笔记在 <a href="https://galphrui.github.io/ralphrong/" target="_blank" rel="noreferrer"
+          style={{ color: "var(--accent-hover)" }}>Ra Android Notes</a>（148 篇），
+        本站文章标注原文链接的可对照阅读。
+      </p>
+    </div>
+  );
+}
+
+/* ---------- 账号中心 ---------- */
+export function AccountPage({ user, token, favorites, onAuthed, onLogout, onOpenFavorite }: {
+  user: BlogUser | null;
+  token: string;
+  favorites: { key: string; label: string; sub: string }[];
+  onAuthed: (token: string, user: BlogUser) => void;
+  onLogout: () => void;
+  onOpenFavorite: (key: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [tab, setTab] = useState<"login" | "register">("login");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [oldPassword, setOldPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [pwMsg, setPwMsg] = useState("");
+  const [resetPw, setResetPw] = useState<Record<number, string>>({});
+
+  const auth = useMutation({
+    mutationFn: async () => tab === "login"
+      ? await api.login({ username: username.trim(), password })
+      : await api.register({ username: username.trim(), password }),
+    onSuccess: (data) => { setError(""); setPassword(""); onAuthed(data.token, data.user); },
+    onError: (e) => setError(e instanceof Error ? e.message : "操作失败，请重试"),
+  });
+  const changePw = useMutation({
+    mutationFn: () => api.changePassword({ token, oldPassword, newPassword }),
+    onSuccess: () => {
+      setOldPassword(""); setNewPassword("");
+      setPwMsg("密码已修改，其他设备上的登录已失效。");
+    },
+    onError: (e) => setPwMsg(e instanceof Error ? e.message : "修改失败"),
+  });
+  const users = useQuery({
+    queryKey: ["users", token],
+    queryFn: () => api.listUsers({ token }),
+    enabled: user?.role === "admin",
+  });
+  const manage = useMutation({
+    mutationFn: (args: { userId: number; action: "disable" | "enable" | "resetPassword"; newPassword?: string }) =>
+      api.adminManageUser({ token, ...args }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["users"] });
+      setPwMsg("已处理。");
+    },
+    onError: (e) => setPwMsg(e instanceof Error ? e.message : "操作失败"),
+  });
+
+  if (!user) {
+    const submit = (e: FormEvent) => {
+      e.preventDefault();
+      if (username.trim().length < 2) { setError("用户名至少 2 个字符"); return; }
+      if (tab === "register" && password.length < 6) { setError("密码至少 6 位"); return; }
+      if (!password) { setError("请输入密码"); return; }
+      setError("");
+      auth.mutate();
+    };
+    return (
+      <div className="fade-in mx-auto max-w-[440px]">
+        <BlogTitle eyebrow="账号" title={tab === "login" ? "登录" : "注册"}
+          desc="登录后可以收藏文章与知识点、记录自己的学习进度。站长用管理员账号登录后可直接增删改全部内容。" />
+        <div className="mb-4 flex rounded-full p-0.5" role="group" aria-label="登录或注册"
+          style={{ background: "var(--surface1)", border: "1px solid var(--hairline)" }}>
+          {([["login", "登录"], ["register", "注册"]] as const).map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={tab === value}
+              onClick={() => { setTab(value); setError(""); }}
+              className="min-h-0 flex-1 rounded-full px-3 py-2 text-sm font-medium"
+              style={tab === value
+                ? { background: "var(--surface3)", color: "var(--ink)" }
+                : { color: "var(--ink-subtle)" }}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <form onSubmit={submit} className="panel space-y-3 p-5">
+          <Field label="用户名">
+            <input {...FIELDS.register.username} aria-label="用户名" autoComplete="username" value={username}
+              onChange={(e) => setUsername(e.target.value)} className="input w-full" />
+          </Field>
+          <Field label={tab === "register" ? "密码（至少 6 位）" : "密码"}>
+            <input {...FIELDS.register.password} aria-label="密码" type="password"
+              autoComplete={tab === "register" ? "new-password" : "current-password"}
+              value={password} onChange={(e) => setPassword(e.target.value)} className="input w-full" />
+          </Field>
+          <ErrorText text={error} />
+          <button type="submit" disabled={auth.isPending} className="btn-primary w-full py-3">
+            {auth.isPending ? "处理中…" : tab === "login" ? "登录" : "注册并登录"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fade-in mx-auto max-w-[760px]">
+      <BlogTitle eyebrow="账号" title={user.username}
+        desc={user.role === "admin"
+          ? "管理员 · 最高权限：可增删改文章与知识点、管理注册用户。"
+          : "普通用户：可收藏、记录自己的学习进度。"} />
+      <div className="flex flex-wrap gap-2">
+        <span className="badge badge-accent">{user.role === "admin" ? "管理员" : "普通用户"}</span>
+        <button type="button" onClick={onLogout} className="btn-secondary">退出登录</button>
+      </div>
+
+      <h2 className="display-tight mb-2 mt-10 text-lg">我的收藏（{favorites.length}）</h2>
+      <div>
+        {favorites.map((f) => (
+          <button key={f.key} type="button" onClick={() => onOpenFavorite(f.key)}
+            className="row-hover block w-full rounded-lg px-2 py-3 text-left"
+            style={{ borderBottom: "1px solid var(--hairline)" }}>
+            <span className="block text-[15px] font-medium leading-relaxed">{f.label}</span>
+            <span className="mt-0.5 block text-xs text-[var(--ink-subtle)]">{f.sub}</span>
+          </button>
+        ))}
+        {favorites.length === 0 && (
+          <p className="py-8 text-center text-sm text-[var(--ink-subtle)]">
+            还没有收藏。在文章或知识点页面点「收藏」就会出现在这里。
+          </p>
+        )}
+      </div>
+
+      <h2 className="display-tight mb-3 mt-10 text-lg">修改密码</h2>
+      <form className="panel space-y-3 p-5" onSubmit={(e) => {
+        e.preventDefault();
+        if (newPassword.length < 6) { setPwMsg("新密码至少 6 位"); return; }
+        changePw.mutate();
+      }}>
+        <Field label="旧密码">
+          <input {...FIELDS.changePassword.oldPassword} aria-label="旧密码" type="password" autoComplete="current-password"
+            value={oldPassword} onChange={(e) => setOldPassword(e.target.value)} className="input w-full" />
+        </Field>
+        <Field label="新密码（至少 6 位）">
+          <input {...FIELDS.changePassword.newPassword} aria-label="新密码" type="password" autoComplete="new-password"
+            value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="input w-full" />
+        </Field>
+        {pwMsg && <p className="text-sm" style={{ color: "var(--ink-muted)" }}>{pwMsg}</p>}
+        <button type="submit" disabled={changePw.isPending} className="btn-primary w-full py-2.5">
+          {changePw.isPending ? "修改中…" : "修改密码"}
+        </button>
+      </form>
+
+      {user.role === "admin" && (
+        <>
+          <h2 className="display-tight mb-2 mt-10 text-lg">注册用户管理</h2>
+          {users.isPending && <p className="text-sm text-[var(--ink-subtle)]">加载中…</p>}
+          <div>
+            {(users.data?.users ?? []).map((u) => (
+              <div key={u.id} className="px-2 py-3" style={{ borderBottom: "1px solid var(--hairline)" }}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[15px] font-medium">{u.username}</span>
+                  <span className="badge">{u.role === "admin" ? "管理员" : "普通用户"}</span>
+                  {u.disabled && <span className="badge" style={{ color: "var(--danger)" }}>已禁用</span>}
+                  <span className="mono text-xs text-[var(--ink-tertiary)]">{fmtDate(u.createdAt)} 注册</span>
+                  {u.role !== "admin" && (
+                    <button type="button" className="btn-secondary ml-auto"
+                      onClick={() => manage.mutate({ userId: u.id, action: u.disabled ? "enable" : "disable" })}>
+                      {u.disabled ? "启用" : "禁用"}
+                    </button>
+                  )}
+                </div>
+                {u.role !== "admin" && (
+                  <div className="mt-2 flex gap-2">
+                    <input {...FIELDS.adminManageUser.newPassword} aria-label={`重置 ${u.username} 的密码`} type="text"
+                      placeholder="重置为新密码（至少 6 位）"
+                      value={resetPw[u.id] ?? ""}
+                      onChange={(e) => setResetPw({ ...resetPw, [u.id]: e.target.value })}
+                      className="input flex-1" style={{ minHeight: 38, fontSize: 14 }} />
+                    <button type="button" className="btn-secondary"
+                      onClick={() => manage.mutate({
+                        userId: u.id, action: "resetPassword", newPassword: resetPw[u.id] ?? "",
+                      })}>
+                      重置密码
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ---------- 知识点编辑器（管理员） ---------- */
+export interface KpFormValues {
+  moduleId: number; question: string; answer: string; detail: string;
+  keywords: string; extra: string; deep: string; isReal: boolean;
+}
+export function KpEditor({ title, initial, saving, error, onSave, onCancel }: {
+  title: string;
+  initial: KpFormValues;
+  saving: boolean;
+  error: string;
+  onSave: (values: KpFormValues) => void;
+  onCancel: () => void;
+}) {
+  const [form, setForm] = useState(initial);
+  const [localError, setLocalError] = useState("");
+  const set = (patch: Partial<KpFormValues>) => setForm({ ...form, ...patch });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!form.question.trim()) { setLocalError("问题不能为空"); return; }
+    if (!form.answer.trim()) { setLocalError("答案不能为空"); return; }
+    onSave(form);
+  };
+  return (
+    <form onSubmit={submit} className="fade-in mx-auto max-w-[820px] space-y-4">
+      <BlogTitle eyebrow="管理员 · 知识点" title={title}
+        desc="保存后立即生效，不用碰 GitHub。详解版留空则首次打开时自动生成；填了就以你写的为准。" />
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="所属模块">
+          <select aria-label="所属模块" value={form.moduleId}
+            onChange={(e) => set({ moduleId: Number(e.target.value) })} className="input w-full">
+            {MODULES.map((m) => <option key={m.id} value={m.id}>{m.id} {m.title}</option>)}
+          </select>
+        </Field>
+        <Field label="真题标记">
+          <button type="button" aria-pressed={form.isReal} onClick={() => set({ isReal: !form.isReal })}
+            className="btn-secondary w-full">
+            {form.isReal ? "★ 已标为真题" : "☆ 标为真题"}
+          </button>
+        </Field>
+      </div>
+      <Field label="问题">
+        <textarea {...FIELDS.saveKp.question} aria-label="知识点问题" value={form.question} rows={2}
+          onChange={(e) => set({ question: e.target.value })} className="input w-full" />
+      </Field>
+      <Field label="答案（结论先行，全面版/精简版共用）">
+        <textarea {...FIELDS.saveKp.answer} aria-label="知识点答案" value={form.answer} rows={4}
+          onChange={(e) => set({ answer: e.target.value })} className="input w-full" />
+      </Field>
+      <Field label="讲解（全面版）">
+        <textarea {...FIELDS.saveKp.detail} aria-label="知识点讲解" value={form.detail} rows={8}
+          onChange={(e) => set({ detail: e.target.value })} className="input w-full" />
+      </Field>
+      <Field label="背诵关键词（分号分隔，精简版闪卡）">
+        <input {...FIELDS.saveKp.keywords} aria-label="背诵关键词" value={form.keywords}
+          onChange={(e) => set({ keywords: e.target.value })} className="input w-full" />
+      </Field>
+      <Field label="易错点 / 追问 / 失分提醒">
+        <textarea {...FIELDS.saveKp.extra} aria-label="易错点与追问" value={form.extra} rows={3}
+          onChange={(e) => set({ extra: e.target.value })} className="input w-full" />
+      </Field>
+      <Field label="详解版（手写覆盖，留空自动生成）">
+        <textarea {...FIELDS.saveKp.deep} aria-label="详解版内容" value={form.deep} rows={8}
+          placeholder="核心结论→原理拆解→完整流程/源码走读→真实例子→易混对比→追问链→一句话收束。零废话。"
+          onChange={(e) => set({ deep: e.target.value })} className="input w-full" />
+      </Field>
+      <ErrorText text={localError || error} />
+      <div className="flex gap-2">
+        <button type="submit" disabled={saving} className="btn-primary flex-1 py-3">
+          {saving ? "保存中…" : "保存知识点"}
+        </button>
+        <button type="button" onClick={onCancel} className="btn-secondary px-5">取消</button>
+      </div>
+    </form>
+  );
+}
+
+/* ---------- 详解版视图 ---------- */
+export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogin }: {
+  kpId: string;
+  moduleId: number;
+  index: number;
+  token: string;
+  isAdmin: boolean;
+  mirror?: boolean;
+  onLogin: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [force, setForce] = useState(0);
+  const deep = useQuery({
+    queryKey: ["deep", kpId, force, token ? "in" : "out"],
+    queryFn: () => api.getDeep({
+      token: token || undefined, key: kpId, moduleId,
+      index: kpId.startsWith("custom-") ? undefined : index,
+      force: force > 0,
+    }),
+    enabled: !mirror,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const regenerate = () => {
+    setForce((f) => f + 1);
+    queryClient.invalidateQueries({ queryKey: ["deep", kpId] });
+  };
+
+  if (mirror) {
+    return (
+      <section aria-label="详解版" className="panel p-5">
+        <p className="eyebrow mb-2" style={{ color: "var(--accent-hover)" }}>详解版</p>
+        <p className="text-[15px] leading-[1.8] text-[var(--ink-muted)]">
+          这是 GitHub 只读镜像。详解版在主站按知识点生成并缓存，镜像同步后会带过来；
+          现在先看全面版讲解，内容一致、只是没那么细。
+        </p>
+      </section>
+    );
+  }
+  if (deep.isPending || deep.isFetching) {
+    return (
+      <section aria-label="详解版生成中" className="panel p-6 text-center">
+        <p className="display-tight text-lg">正在生成详解版…</p>
+        <p className="mt-2 text-sm leading-relaxed text-[var(--ink-subtle)]">
+          按「核心结论 → 原理拆解 → 源码走读 → 真实例子 → 易混对比 → 追问链」逐段写，
+          每句都要有信息量。首次生成约需半分钟，之后直接读缓存。
+        </p>
+      </section>
+    );
+  }
+  if (deep.isError) {
+    return (
+      <section aria-label="详解版生成失败" className="panel p-5">
+        <p className="text-[15px] leading-[1.8]" style={{ color: "var(--danger)" }}>
+          详解版生成失败：{deep.error instanceof Error ? deep.error.message : "请重试"}
+        </p>
+        <button type="button" onClick={regenerate} className="btn-secondary mt-3">重试生成</button>
+      </section>
+    );
+  }
+  const data = deep.data;
+  if (!data || data.kind === "missing") {
+    return (
+      <section aria-label="详解版未生成" className="panel p-5">
+        <p className="eyebrow mb-2" style={{ color: "var(--accent-hover)" }}>详解版</p>
+        <p className="text-[15px] leading-[1.8] text-[var(--ink-muted)]">
+          这个知识点的详解版还没生成。登录后打开即可生成并永久缓存，之后所有访客都能直接看。
+        </p>
+        <button type="button" onClick={onLogin} className="btn-primary mt-4">登录后生成详解版</button>
+      </section>
+    );
+  }
+  if (data.kind === "text") {
+    return (
+      <section aria-label="详解版">
+        <div className="mb-3 flex items-center gap-2">
+          <h2 className="display-tight text-lg">详解版</h2>
+          <span className="badge">站长手写</span>
+        </div>
+        <Markdown text={data.text} />
+      </section>
+    );
+  }
+  const d = data.deep;
+  if (!d) return null;
+  const sections: [string, string][] = [
+    ["原理拆解 · 为什么这样设计", d.principle],
+    ["完整流程 / 源码走读", d.flow],
+    ["真实例子", d.example],
+    ["易混点与对比", d.pitfalls],
+  ];
+  return (
+    <section aria-label="详解版">
+      <section aria-label="核心结论" className="panel p-5">
+        <p className="eyebrow mb-2" style={{ color: "var(--accent-hover)" }}>详解版 · 核心结论</p>
+        <p className="text-[17px] leading-[1.8]" style={{ color: "var(--ink)" }}>{d.conclusion}</p>
+      </section>
+      {sections.map(([title, body]) => (
+        <div key={title} className="mt-8">
+          <h2 className="display-tight mb-3 text-lg">{title}</h2>
+          <Markdown text={body} />
+        </div>
+      ))}
+      <div className="mt-8">
+        <h2 className="display-tight mb-3 text-lg">面试追问链</h2>
+        <div className="space-y-4">
+          {d.followUps.map((f, i) => (
+            <div key={i} className="flex gap-3">
+              <span className="mono mt-[3px] flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px]"
+                style={{ background: "var(--accent-tint)", color: "var(--accent-hover)" }}>{i + 1}</span>
+              <div className="min-w-0">
+                <p className="text-[15px] font-medium leading-relaxed">追问：{f.q}</p>
+                <div className="mt-1"><Markdown text={f.a} /></div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <section aria-label="一句话收束" className="panel mt-8 p-5">
+        <p className="eyebrow mb-2">一句话收束</p>
+        <p className="text-[16px] leading-[1.8]" style={{ color: "var(--ink)" }}>{d.summary}</p>
+      </section>
+      {isAdmin && (
+        <button type="button" onClick={regenerate} className="btn-secondary mt-4">
+          不满意？重新生成详解版
+        </button>
+      )}
+    </section>
+  );
+}
