@@ -6,12 +6,23 @@ services:
     ports:
       - "${PORT:-3000}:3000"
     environment:
-      # 管理员 ruiao 首次创建时的初始密码（只在数据库里还没有该账号时生效）
-      ADMIN_INITIAL_PASSWORD: "${ADMIN_INITIAL_PASSWORD:-ruiao1231}"
-      # 详解版生成用的 AI 接口（OpenAI 兼容）；不填则只能读已缓存/手写详解
+      ADMIN_INITIAL_PASSWORD: "${ADMIN_INITIAL_PASSWORD:-}"
+      REGISTRATION_MODE: "${REGISTRATION_MODE:-email}"
+      POW_DIFFICULTY: "${POW_DIFFICULTY:-16}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_SECURE: "${SMTP_SECURE:-false}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      SMTP_FROM: "${SMTP_FROM:-}"
+      SMTP_FROM_NAME: "${SMTP_FROM_NAME:-RA · RalpRong（芮傲）的博客}"
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
       AI_API_KEY: "${AI_API_KEY:-}"
       AI_BASE_URL: "${AI_BASE_URL:-https://api.openai.com/v1}"
       AI_MODEL: "${AI_MODEL:-gpt-4o-mini}"
     volumes:
-      # 数据库持久化：删容器不丢数据，备份就拷这个目录
+      # 数据库与私有配置持久化：删容器不丢数据，备份就拷这个目录。
+      # .private 里可能有 SMTP 密码和初始管理员密码，只能放私有备份，不能公开。
       - ./data:/app/data
+      - ./.private:/app/.private

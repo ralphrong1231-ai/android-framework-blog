@@ -15,16 +15,22 @@
   关于页为简历版个人简介（个人优势/技能/经历/代表项目，工作经验按 2024.09 入职自动计算、向上取整）
 - 专栏：28 模块 / 254 知识点（精简闪卡 / 全面讲解 / 详解版三档）、77 道真题、
   项目经验库、面试模拟、附录速查、进度打勾
-- 账号：注册/登录/退出、改密码；管理员 `ruiao` 最高权限（页面内增删改
-  文章与知识点、管理用户），未登录可浏览
+- 账号：邮箱验证码注册、邮箱/用户名登录、邮箱验证码找回密码、改密码；
+  管理员 `ruiao` 最高权限（页面内增删改文章与知识点、管理用户、注册安全与 SMTP 配置），
+  未登录可浏览。无感知防批量注册：蜜罐 + 表单时长/行为信号 + PoW 工作量证明
+  （难度可调）+ 邮箱/设备/IP/全局限流 + 登录失败锁定/指数退避，不用图片/滑块验证码
 - 普通用户体系：个人中心（昵称/头像、数据概览、最近阅读/继续学习）、
   文章点赞/评论/收藏、知识点私人笔记、错题本（闪卡/抽题答错自动入册）、
   学习打卡（连续天数）、模拟面试记录；进度/收藏/笔记/错题/打卡/历史
   全部跟账号云同步，换设备登录还在
 - Android APP 下载入口：首页 Hero、关于页、页脚三处「下载 Android APP」按钮
-  （Android 7.0+ · 约 825 KB），一键下载
+  （Android 7.0+ · 约 1.8 MB），一键下载
   https://ralphrong1231-ai.github.io/android-framework-study/RA-blog.apk
-- 密码 PBKDF2-SHA256 哈希存储，会话为服务端 session（只存 token 哈希）
+- 安全：密码 PBKDF2-SHA256 600000 轮加盐哈希；验证码只存哈希，10 分钟过期、
+  60 秒重发冷却、最多尝试 5 次；全部 Drizzle 参数化查询；评论/笔记/昵称做长度与
+  控制字符校验并由 React 文本节点转义；头像只允许预设白名单；原文链接只允许 http/https；
+  管理员接口服务端校验；敏感接口限流；错误信息打码。独立部署会话为 HttpOnly Cookie
+  （SameSite=Lax，HTTPS 时 Secure），并做 Origin 检查与安全响应头
 
 ## 本地开发
 
@@ -42,7 +48,9 @@ bun run dev
 首次启动会自动：应用 `drizzle/` 全部迁移建表、导入 6 篇种子文章并全量导入
 旧笔记站 Ra Android Notes 的 148 篇文章（去重后 146 篇已发布 + 2 篇旧站密码文章
 为草稿，仅管理员可见，可在页面内改发布；只导入一次，删掉的不会重新导入）、
-创建管理员账号 `ruiao`（初始密码见 `.env` 的 `ADMIN_INITIAL_PASSWORD`）。
+创建管理员账号 `ruiao`。初始密码优先读 `.env` 的 `ADMIN_INITIAL_PASSWORD`；
+留空时随机生成，打印到服务器日志并写入 `.private/initial-admin-password.txt`，
+公开源码不含默认密码。
 
 ## Docker 部署（一条命令）
 
@@ -62,16 +70,28 @@ docker compose up -d --build
 |---|---|
 | `PORT` | 监听/映射端口，默认 3000 |
 | `DATABASE_PATH` | SQLite 文件路径 |
-| `ADMIN_INITIAL_PASSWORD` | 管理员 ruiao 首次创建的初始密码 |
+| `ADMIN_INITIAL_PASSWORD` | 管理员 ruiao 首次创建的初始密码；留空随机生成到日志和 `.private/` |
+| `REGISTRATION_MODE` | 注册模式默认值：`email` / `open` / `closed` |
+| `POW_DIFFICULTY` | 无感知 PoW 难度默认值，10–22 |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | SMTP 服务器；465 直连 TLS 填 `SMTP_SECURE=true`，587 自动 STARTTLS |
+| `SMTP_USER` / `SMTP_PASS` | SMTP 用户名与授权码/应用专用密码 |
+| `SMTP_FROM` / `SMTP_FROM_NAME` | 发件邮箱与发件人名称 |
+| `TRUST_PROXY` | 只有可信反向代理后才填 `true`，用于真实 IP 限流与 HTTPS 判断 |
+| `COOKIE_SECURE` | HTTPS 部署填 `true`，会话 Cookie 加 Secure |
 | `AI_API_KEY` / `AI_BASE_URL` / `AI_MODEL` | 详解版生成（OpenAI 兼容接口），可不填 |
 
-## 管理员账号
+## 管理员账号与发信配置
 
-- 用户名固定 `ruiao`，首次启动时按 `ADMIN_INITIAL_PASSWORD` 创建
-- ⚠️ **首次登录后立刻在「账号 → 修改密码」改掉默认密码**，
-  尤其博客对公网开放时；改完旧密码立即失效、其他会话被踢下线
+- 用户名固定 `ruiao`。首次启动时优先按 `ADMIN_INITIAL_PASSWORD` 创建；
+  留空则随机生成，日志会打印一次，并写入 `.private/initial-admin-password.txt`
+- ⚠️ **首次登录后立刻在个人中心修改密码**，尤其博客对公网开放时；
+  改完旧密码立即失效、其他会话被踢下线。改完后可删除初始密码私有文件
+- SMTP 可用环境变量配置，也可由管理员登录后在「个人中心 → 注册安全与发信」
+  保存到 `.private/mail-config.json` 并发送测试邮件。环境变量优先于页面配置。
+  未配置 SMTP 时，邮箱验证码注册与找回密码会明确提示不可用，不会假装发送；
+  管理员可临时开放注册（仍有 PoW/蜜罐/限流，邮箱未验证）或关闭注册
 - 忘记管理员密码的恢复：停服务后删掉数据库 `users` 表里 ruiao 一行再启动，
-  会按当前 `ADMIN_INITIAL_PASSWORD` 重新创建（文章/进度不受影响）：
+  会按当前 `ADMIN_INITIAL_PASSWORD` 或新随机密码重新创建（文章/进度不受影响）：
   `sqlite3 data/blog.db "DELETE FROM users WHERE username='ruiao';"`
 
 ## 数据备份与迁移到自有服务器
@@ -85,18 +105,25 @@ sqlite3 data/blog.db ".backup backup-$(date +%F).db"
 ```
 
 迁移步骤：新服务器装 Docker → 拉取本仓库 → 把备份的 `blog.db` 放到
-`./data/blog.db` → `docker compose up -d --build`。文章、用户、收藏、
-进度、详解缓存、模拟记录全部随数据库走；知识点/真题等种子内容在代码里，
-随仓库走。
+`./data/blog.db` → 如需保留 SMTP/初始密码私有配置，把私有备份里的 `.private/`
+放回项目根目录（不要提交公开仓库）→ `docker compose up -d --build`。
+文章、用户、收藏、进度、详解缓存、模拟记录全部随数据库走；
+知识点/真题等种子内容在代码里，随仓库走。
 
 ## 注意事项
 
 - **HTTPS**：公网部署请在前面加反向代理（Caddy/Nginx）做 HTTPS，
-  应用本身只监听 HTTP 3000；Caddy 示例：`blog.example.com { reverse_proxy localhost:3000 }`
-- **持久化**：`./data` 目录必须挂 volume 并纳入备份，别只备份代码
+  应用本身只监听 HTTP 3000；Caddy 示例：`blog.example.com { reverse_proxy localhost:3000 }`。
+  代理后设置 `TRUST_PROXY=true`、`COOKIE_SECURE=true`，才能正确做 IP 限流并给 Cookie 加 Secure
+- **持久化**：`./data` 与 `./.private` 必须挂 volume 并纳入私有备份，别只备份代码；
+  `.private` 可能含 SMTP 密码和初始管理员密码，绝不能提交公开仓库
+- **镜像/APP 本机账号**：GitHub 镜像与 APP 是独立本机账号体系，邮箱格式注册、
+  蜜罐+PoW+本地限流、密码本地哈希、恢复码找回；数据保存在当前设备，
+  与主站/独立部署账号不互通。`ruiao` 首次在本机注册为本机管理员，
+  本机增删改不会自动发布到线上
 - **详解版**：首次打开某知识点详解时生成并缓存进数据库；未配 `AI_API_KEY`
   时只能读已缓存/管理员手写的详解，其余功能不受影响。主站已生成的 254 条
-  详解缓存在主站数据库里（随数据库备份走），GitHub 只读镜像已把 254 条
+  详解缓存在主站数据库里（随数据库备份走），GitHub 镜像已把 254 条
   内嵌进单文件；全新独立部署若不拷主站数据库，需配 AI 接口重新生成
 - **端口冲突**：改 `.env` 的 `PORT` 即可
 - 与 Muse 主站的关系：同一份 `server/src/actions.ts` 两边共用，
@@ -105,8 +132,9 @@ sqlite3 data/blog.db ".backup backup-$(date +%F).db"
 ## 目录结构
 
 ```
-client/src/     前端（App.tsx 博客+专栏，blog.tsx 文章/账号/编辑器/详解，personal.tsx 个人中心，data/ 种子内容）
-server/src/     后端 actions（认证/文章/知识点/详解/进度）、schema、
+client/src/     前端（App.tsx 博客+专栏，blog.tsx 文章/账号/编辑器/详解，personal.tsx 个人中心，
+                authSecurity.ts 无感知 PoW，data/ 种子内容）
+server/src/     后端 actions（认证/文章/知识点/详解/进度）、privileged.ts（SMTP/私有配置）、schema、
                 importedArticles.ts（旧笔记站 148 篇全文，首次启动导入）
 shared/         初始文章种子数据
 drizzle/        数据库迁移 SQL（启动时自动应用）

@@ -1,7 +1,10 @@
 node_modules/
 dist/
 data/
+.private/
 .env
 *.db
 *.db-wal
 *.db-shm
+*.keystore
+*.jks

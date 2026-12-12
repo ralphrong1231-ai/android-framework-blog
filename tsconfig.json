@@ -20,6 +20,9 @@
       ],
       "@hatch/space-sdk/fields": [
         "./standalone/sdk-package/fields.ts"
+      ],
+      "@space/privileged": [
+        "./server/src/privileged.ts"
       ]
     }
   },
