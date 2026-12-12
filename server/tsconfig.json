@@ -12,7 +12,7 @@
     "tsBuildInfoFile": "./.tsbuildinfo.server",
     "paths": {
       "@space/privileged": [
-        "./.generated/privileged.contract"
+        "./src/privileged.ts"
       ]
     }
   },
