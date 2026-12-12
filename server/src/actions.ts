@@ -36,27 +36,45 @@ type UserRow = typeof schema.users.$inferSelect;
 async function ensureAdmin(db: Db) {
   const [existing] = await db.select().from(schema.users).where(eq(schema.users.username, "ruiao"));
   if (!existing) {
+    // 并发首访（多端同时打开）时另一个请求可能已插入，冲突直接忽略而非 500。
     await db.insert(schema.users).values({
       username: "ruiao",
       // 管理员初始密码：由环境变量 ADMIN_INITIAL_PASSWORD 注入（见 .env.example），
       // 未设置时用站长指定的默认值；首次登录后必须在账号页改掉。
       passwordHash: await hashPassword(process.env.ADMIN_INITIAL_PASSWORD || "ruiao1231"),
       role: "admin",
-    });
+    }).onConflictDoNothing();
   }
 }
 async function ensureSeedArticles(db: Db) {
   const [flag] = await db.select().from(schema.meta).where(eq(schema.meta.key, "articles_seeded"));
-  if (flag) return;
-  for (const a of SEED_ARTICLES) {
-    const when = new Date(`${a.date}T12:00:00`);
-    await db.insert(schema.articles).values({
-      title: a.title, category: a.category, tags: JSON.stringify(a.tags), summary: a.summary,
-      body: a.body, status: "published", sourceUrl: a.sourceUrl, author: "Suzuki",
-      createdAt: when, updatedAt: when,
-    });
+  if (flag && flag.value !== "seeding") return;
+  if (!flag) {
+    // 先抢占标记再写文章：并发首访只有一个请求真正导入，其余等待它完成。
+    const claimed = await db.insert(schema.meta)
+      .values({ key: "articles_seeded", value: "seeding" })
+      .onConflictDoNothing().returning();
+    if (claimed.length > 0) {
+      for (const a of SEED_ARTICLES) {
+        const when = new Date(`${a.date}T12:00:00`);
+        await db.insert(schema.articles).values({
+          title: a.title, category: a.category, tags: JSON.stringify(a.tags), summary: a.summary,
+          body: a.body, status: "published", sourceUrl: a.sourceUrl, author: "芮傲",
+          createdAt: when, updatedAt: when,
+        });
+      }
+      await db.update(schema.meta).set({ value: "1" })
+        .where(eq(schema.meta.key, "articles_seeded"));
+      return;
+    }
   }
-  await db.insert(schema.meta).values({ key: "articles_seeded", value: "1" });
+  // 另一个请求正在导入：等它写完再返回，避免读到空文章列表。
+  for (let i = 0; i < 40; i++) {
+    const [current] = await db.select().from(schema.meta)
+      .where(eq(schema.meta.key, "articles_seeded"));
+    if (current && current.value !== "seeding") return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
 async function currentUser(db: Db, token?: string): Promise<UserRow | null> {
   if (!token) return null;
@@ -109,7 +127,8 @@ function toArticle(r: typeof schema.articles.$inferSelect) {
   try { tags = JSON.parse(r.tags) as string[]; } catch { tags = []; }
   return {
     id: r.id, title: r.title, category: r.category, tags, summary: r.summary, body: r.body,
-    status: r.status, sourceUrl: r.sourceUrl, author: r.author,
+    status: r.status, sourceUrl: r.sourceUrl,
+    author: r.author === "Suzuki" ? "芮傲" : r.author, // 旧署名统一显示为芮傲
     createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
   };
 }
@@ -487,7 +506,7 @@ export const Actions = {
         return { id: args.id };
       }
       const [created] = await db.insert(schema.articles)
-        .values({ ...values, author: "Suzuki" }).returning();
+        .values({ ...values, author: "芮傲" }).returning();
       if (!created) throw new Error("保存失败，请重试");
       ctx.invalidateQueries();
       return { id: created.id };

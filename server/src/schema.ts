@@ -49,7 +49,7 @@ export const articles = sqliteTable("articles", {
   body: text("body").notNull().default(""),
   status: text("status", { enum: ["draft", "published"] }).notNull().default("draft"),
   sourceUrl: text("source_url").notNull().default(""),
-  author: text("author").notNull().default("Suzuki"),
+  author: text("author").notNull().default("芮傲"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
