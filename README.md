@@ -87,7 +87,11 @@ docker compose up -d --build
 - ⚠️ **首次登录后立刻在个人中心修改密码**，尤其博客对公网开放时；
   改完旧密码立即失效、其他会话被踢下线。改完后可删除初始密码私有文件
 - SMTP 可用环境变量配置，也可由管理员登录后在「个人中心 → 注册安全与发信」
-  保存到 `.private/mail-config.json` 并发送测试邮件。环境变量优先于页面配置。
+  保存并发送测试邮件：页面保存的配置存站点数据库（密码 AES-GCM 加密存储、
+  不回显、不进公开源码），旧版 `.private/mail-config.json` 仍作兜底读取。
+  环境变量优先于页面配置，页面不可覆盖环境变量配置。
+  Gmail 填主机 `smtp.gmail.com`、端口 587 不勾 SSL 直连（465 才勾），
+  密码用应用专用密码（空格会自动去掉）；保存/发送失败会给出具体原因
   未配置 SMTP 时，邮箱验证码注册与找回密码会明确提示不可用，不会假装发送；
   管理员可临时开放注册（仍有 PoW/蜜罐/限流，邮箱未验证）或关闭注册
 - 忘记管理员密码的恢复：停服务后删掉数据库 `users` 表里 ruiao 一行再启动，
@@ -105,7 +109,8 @@ sqlite3 data/blog.db ".backup backup-$(date +%F).db"
 ```
 
 迁移步骤：新服务器装 Docker → 拉取本仓库 → 把备份的 `blog.db` 放到
-`./data/blog.db` → 如需保留 SMTP/初始密码私有配置，把私有备份里的 `.private/`
+`./data/blog.db`（页面保存的 SMTP 配置随数据库走）→ 如需保留初始密码等
+私有配置，把私有备份里的 `.private/`
 放回项目根目录（不要提交公开仓库）→ `docker compose up -d --build`。
 文章、用户、收藏、进度、详解缓存、模拟记录全部随数据库走；
 知识点/真题等种子内容在代码里，随仓库走。
@@ -116,7 +121,8 @@ sqlite3 data/blog.db ".backup backup-$(date +%F).db"
   应用本身只监听 HTTP 3000；Caddy 示例：`blog.example.com { reverse_proxy localhost:3000 }`。
   代理后设置 `TRUST_PROXY=true`、`COOKIE_SECURE=true`，才能正确做 IP 限流并给 Cookie 加 Secure
 - **持久化**：`./data` 与 `./.private` 必须挂 volume 并纳入私有备份，别只备份代码；
-  `.private` 可能含 SMTP 密码和初始管理员密码，绝不能提交公开仓库
+  数据库含加密存储的 SMTP 密码，`.private` 可能含初始管理员密码，
+  两者都绝不能提交公开仓库
 - **镜像/APP 本机账号**：GitHub 镜像与 APP 是独立本机账号体系，邮箱格式注册、
   蜜罐+PoW+本地限流、密码本地哈希、恢复码找回；数据保存在当前设备，
   与主站/独立部署账号不互通。`ruiao` 首次在本机注册为本机管理员，
