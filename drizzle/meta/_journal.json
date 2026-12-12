@@ -29,6 +29,13 @@
       "when": 1797053658327,
       "tag": "0004_user_system_likes_comments_notes_wrongbook_history_checkins",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797064395629,
+      "tag": "0005_email_registration_security",
+      "breakpoints": true
     }
   ]
 }
