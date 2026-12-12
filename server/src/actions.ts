@@ -197,8 +197,8 @@ const tokenField = z.string().max(128).optional();
 
 /* ---------- 注册安全：邮箱验证码 / PoW / 蜜罐 / 限流 ----------
  * Muse 主站 action 上下文不提供客户端 IP，因此主站使用邮箱+设备+全局限流；
- * SMTP 通过 privileged 通道真发，配置保存在站点 .private/ 私有文件。
- * 独立部署版由 standalone/server.ts 注入真实 IP，SMTP 可用环境变量或同一私有配置。
+ * SMTP 通过 privileged 通道真发；主站配置存数据库（密码加密，见下），
+ * 独立部署版由 standalone/server.ts 注入真实 IP，SMTP 可用环境变量或 .private 文件。
  */
 type RegistrationMode = "email" | "open" | "closed";
 type PowPurpose = "register" | "login" | "send_code" | "reset";
@@ -242,7 +242,105 @@ async function securitySettings(ctx: Ctx, db: Db): Promise<{
     : 16;
   return { mode, powDifficulty };
 }
-async function mailConfigStatus(ctx: Ctx) {
+/* SMTP 配置存储：Muse 主站运行时站点目录不可写（.private/ 写不进去，
+ * 这正是此前保存失败、页面一直显示「当前未配置」的原因），所以页面
+ * 保存的配置存站点数据库 meta 表，密码用 AES-GCM 加密后存，状态接口
+ * 永不回密码，公开源码/镜像不含配置。独立部署仍可用 SMTP_* 环境变量
+ * 或 .private 文件（privileged 兜底），环境变量优先且页面不可覆盖。 */
+interface StoredMailConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  username: string;
+  password: string; // 仅内存中解密后的明文，永不返回客户端/写日志
+  from: string;
+  fromName: string;
+}
+const MAIL_CONFIG_META_KEY = "mail_config_v1";
+const MAIL_KEY_META_KEY = "mail_config_key_v1";
+async function mailEncryptionKey(db: Db, create: boolean): Promise<CryptoKey | null> {
+  let material = await getMeta(db, MAIL_KEY_META_KEY);
+  if (!material) {
+    if (!create) return null;
+    material = toHex(crypto.getRandomValues(new Uint8Array(32)));
+    await setMeta(db, MAIL_KEY_META_KEY, material);
+  }
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(material));
+  return crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+async function encryptMailPassword(db: Db, password: string): Promise<string> {
+  const key = await mailEncryptionKey(db, true);
+  if (!key) fail("发信配置加密失败，请重试");
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: iv as unknown as ArrayBuffer }, key, enc.encode(password),
+  );
+  return `v1:${toHex(iv)}:${toHex(cipher)}`;
+}
+async function decryptMailPassword(db: Db, stored: string): Promise<string> {
+  const [version, ivHex, cipherHex] = stored.split(":");
+  if (version !== "v1" || !ivHex || !cipherHex) return "";
+  const key = await mailEncryptionKey(db, false);
+  if (!key) return "";
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: fromHex(ivHex) as unknown as ArrayBuffer },
+      key, fromHex(cipherHex) as unknown as ArrayBuffer,
+    );
+    return new TextDecoder().decode(plain);
+  } catch {
+    return "";
+  }
+}
+async function readDbMailConfig(db: Db): Promise<StoredMailConfig | null> {
+  const raw = await getMeta(db, MAIL_CONFIG_META_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const host = String(parsed.host ?? "");
+    const from = String(parsed.from ?? "");
+    if (!host || !from) return null;
+    return {
+      host,
+      port: Number(parsed.port || 587),
+      secure: !!parsed.secure,
+      username: String(parsed.username ?? ""),
+      password: await decryptMailPassword(db, String(parsed.passwordEnc ?? "")),
+      from,
+      fromName: String(parsed.fromName || "RA · RalpRong（芮傲）的博客"),
+    };
+  } catch {
+    return null;
+  }
+}
+function dbMailStatus(config: StoredMailConfig) {
+  return {
+    configured: !!config.host && (!config.username || !!config.password),
+    source: "db",
+    host: config.host,
+    port: config.port,
+    secure: config.secure,
+    username: config.username,
+    hasPassword: !!config.password,
+    from: config.from,
+    fromName: config.fromName,
+  };
+}
+async function legacyMailStatus(ctx: Ctx) {
+  try {
+    return await ctx.executePrivileged(privileged.getMailConfigStatus, {
+      spaceDir: ctx.spaceDir,
+    });
+  } catch {
+    // privileged 通道异常不能拖垮注册页/个人中心，按未配置处理并可页面保存。
+    return {
+      configured: false, source: "none", host: "", port: 587, secure: false,
+      username: "", hasPassword: false, from: "",
+      fromName: "RA · RalpRong（芮傲）的博客",
+    };
+  }
+}
+async function mailConfigStatus(ctx: Ctx, db: Db) {
   const securityCtx = ctx as SecurityCtx;
   if (typeof securityCtx.emailDeliveryConfigured === "boolean" && securityCtx.sendEmail) {
     return {
@@ -251,18 +349,34 @@ async function mailConfigStatus(ctx: Ctx) {
       username: "", hasPassword: false, from: "", fromName: "",
     };
   }
-  return ctx.executePrivileged(privileged.getMailConfigStatus, {
-    spaceDir: ctx.spaceDir,
-  });
+  const legacy = await legacyMailStatus(ctx);
+  if (legacy.source === "env") return legacy; // 环境变量优先，页面不可覆盖
+  const stored = await readDbMailConfig(db);
+  if (stored) return dbMailStatus(stored);
+  return legacy;
 }
-async function emailDeliveryConfigured(ctx: Ctx): Promise<boolean> {
-  return (await mailConfigStatus(ctx)).configured;
-}
-async function deliverEmail(ctx: Ctx, message: MailMessage) {
+async function deliverEmail(ctx: Ctx, db: Db, message: MailMessage) {
   const securityCtx = ctx as SecurityCtx;
   if (securityCtx.sendEmail) {
     await securityCtx.sendEmail(message);
     return;
+  }
+  const legacy = await legacyMailStatus(ctx);
+  if (legacy.source !== "env") {
+    const stored = await readDbMailConfig(db);
+    if (stored) {
+      if (!dbMailStatus(stored).configured) {
+        throw new Error("SMTP 配置不完整：已保存主机/发件邮箱但缺密码，请管理员在个人中心重新填写授权码并保存。");
+      }
+      const result = await ctx.executePrivileged(privileged.sendMailWithConfig, {
+        host: stored.host, port: stored.port, secure: stored.secure,
+        username: stored.username, password: stored.password,
+        from: stored.from, fromName: stored.fromName,
+        to: message.to, subject: message.subject, text: message.text,
+      });
+      if (!result.ok) throw new Error(result.message);
+      return;
+    }
   }
   await ctx.executePrivileged(privileged.sendMail, {
     spaceDir: ctx.spaceDir,
@@ -276,7 +390,7 @@ async function authConfig(ctx: Ctx, db: Db) {
   return {
     mode: settings.mode,
     registrationOpen: settings.mode !== "closed",
-    emailDeliveryConfigured: await emailDeliveryConfigured(ctx),
+    emailDeliveryConfigured: (await mailConfigStatus(ctx, db)).configured,
     powDifficulty: settings.powDifficulty,
     codeTtlSeconds: CODE_TTL_SECONDS,
     resendCooldownSeconds: CODE_RESEND_COOLDOWN_SECONDS,
@@ -578,7 +692,7 @@ async function sendVerificationCode(
     createdAt: new Date(),
   }).returning();
   try {
-    await deliverEmail(ctx, {
+    await deliverEmail(ctx, db, {
       to: args.email,
       subject: args.purpose === "register"
         ? "RA 博客注册验证码"
@@ -602,9 +716,10 @@ async function sendVerificationCode(
     if (args.purpose === "reset") {
       return { ok: true, ...config, message: genericMessage };
     }
+    const detail = error instanceof Error ? error.message : "未知错误";
     return {
       ok: false, ...config,
-      message: "验证码发送失败，请稍后再试，或联系站长检查发信配置。",
+      message: `验证码发送失败：${detail.replace(/[\r\n]+/g, " ").slice(0, 300)}`,
     };
   }
   return { ok: true, ...config, message: genericMessage };
@@ -994,7 +1109,10 @@ export const Actions = {
 
   sendEmailCode: defineAction({
     description: "发送邮箱验证码（注册或找回密码；限流、过期与尝试次数由服务端控制）。",
-    privileged: [privileged.getMailConfigStatus, privileged.sendMail],
+    privileged: [
+      privileged.getMailConfigStatus, privileged.sendMail,
+      privileged.sendMailWithConfig, privileged.getInitialAdminPassword,
+    ],
     request: z.object({
       email: emailField,
       purpose: z.enum(["register", "reset"]),
@@ -1386,13 +1504,13 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireAdmin(db, args.token);
-      return mailConfigStatus(ctx);
+      return mailConfigStatus(ctx, db);
     },
   }),
 
   adminSaveMailConfig: defineAction({
-    description: "管理员保存 SMTP 发信配置到站点私有文件（密码不进数据库）。",
-    privileged: [privileged.saveMailConfig],
+    description: "管理员保存 SMTP 发信配置到站点数据库（密码加密存储、不回显）。",
+    privileged: [privileged.getMailConfigStatus],
     request: z.object({
       token: tokenField,
       host: z.string().trim().min(1).max(255),
@@ -1411,38 +1529,73 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const admin = await requireAdmin(db, args.token);
-      await sensitiveRateLimit(db, "admin_mail_config", admin.id, 10, 3600 * 1000);
-      const { token: _token, ...config } = args;
-      try {
-        return await ctx.executePrivileged(privileged.saveMailConfig, {
-          spaceDir: ctx.spaceDir, ...config,
-        });
-      } catch (error) {
-        fail(error instanceof Error ? error.message : "发信配置保存失败");
+      await sensitiveRateLimit(db, "admin_mail_config", admin.id, 30, 3600 * 1000);
+      const legacy = await legacyMailStatus(ctx);
+      if (legacy.source === "env") {
+        fail("SMTP 已由服务器环境变量（SMTP_*）配置，不能在页面覆盖；请改服务器环境变量。");
       }
+      const host = args.host.trim().toLowerCase()
+        .replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+      if (!/^[A-Za-z0-9.-]+$/.test(host) || !host.includes(".")) {
+        fail(`SMTP 主机名不对：「${args.host.trim()}」不是合法主机名（Gmail 填 smtp.gmail.com，不要带 https:// 或端口）。`);
+      }
+      // 端口与加密方式自动对齐，避免 587 勾 SSL 直连这类必失败组合。
+      const secure = args.port === 465 ? true : args.port === 587 ? false : args.secure;
+      const username = args.username.trim();
+      // Gmail 应用专用密码的空格不是密码的一部分，自动去掉。
+      const typedPassword = args.password.replace(/\s+/g, "");
+      const existing = await readDbMailConfig(db);
+      const password = typedPassword || existing?.password || "";
+      if (username && !password) {
+        fail("请填写 SMTP 密码/授权码（Gmail 用应用专用密码 16 位，不是登录密码）。");
+      }
+      if (/[\r\n]/.test(username + args.from + args.fromName)) {
+        fail("发信配置包含不允许的字符（换行），请检查用户名、发件邮箱与发件人名称。");
+      }
+      const config: StoredMailConfig = {
+        host, port: args.port, secure, username, password,
+        from: args.from.trim().toLowerCase(),
+        fromName: args.fromName.trim() || "RA · RalpRong（芮傲）的博客",
+      };
+      await setMeta(db, MAIL_CONFIG_META_KEY, JSON.stringify({
+        host: config.host, port: config.port, secure: config.secure,
+        username: config.username,
+        passwordEnc: password ? await encryptMailPassword(db, password) : "",
+        from: config.from, fromName: config.fromName,
+      }));
+      ctx.invalidateQueries();
+      return dbMailStatus(config);
     },
   }),
 
   adminTestMailConfig: defineAction({
     description: "管理员发送一封测试邮件，验证 SMTP 配置。",
-    privileged: [privileged.sendMail],
+    privileged: [
+      privileged.getMailConfigStatus, privileged.sendMail,
+      privileged.sendMailWithConfig,
+    ],
     request: z.object({ token: tokenField, to: emailField }),
     response: z.object({ ok: z.boolean(), message: z.string() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const admin = await requireAdmin(db, args.token);
-      await sensitiveRateLimit(db, "admin_test_mail", admin.id, 5, 3600 * 1000);
+      await sensitiveRateLimit(db, "admin_test_mail", admin.id, 10, 3600 * 1000);
+      const status = await mailConfigStatus(ctx, db);
+      if (!status.configured) {
+        fail("尚未保存 SMTP 配置：先在上方填好主机、端口、用户名、授权码和发件邮箱，点「保存 SMTP 配置」，再发送测试邮件。");
+      }
       try {
-        await deliverEmail(ctx, {
+        await deliverEmail(ctx, db, {
           to: args.to,
           subject: "RA 博客发信测试",
           text: "这是一封测试邮件。收到说明博客的邮箱验证码发信通道已配置成功。",
         });
       } catch (error) {
+        const detail = error instanceof Error ? error.message : "未知错误";
         console.error("test email failed", error instanceof Error ? error.name : "unknown");
-        fail("测试邮件发送失败，请检查 SMTP 主机、端口、加密方式与授权码。");
+        fail(`测试邮件发送失败：${detail.replace(/[\r\n]+/g, " ").slice(0, 420)}`);
       }
-      return { ok: true, message: "测试邮件已发送，请查收（也看一下垃圾箱）。" };
+      return { ok: true, message: `测试邮件已发送到 ${args.to}，请查收（也看一下垃圾箱）。` };
     },
   }),
 
