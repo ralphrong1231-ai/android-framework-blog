@@ -727,6 +727,8 @@ function SecuritySettings({ token, mirror }: { token: string; mirror?: boolean }
   const [mode, setMode] = useState<"email" | "open" | "closed">("email");
   const [difficulty, setDifficulty] = useState(16);
   const [msg, setMsg] = useState("");
+  const [msgError, setMsgError] = useState(false);
+  const showMsg = (text: string, error = false) => { setMsg(text); setMsgError(error); };
   const [host, setHost] = useState("");
   const [port, setPort] = useState(587);
   const [secure, setSecure] = useState(false);
@@ -762,18 +764,20 @@ function SecuritySettings({ token, mirror }: { token: string; mirror?: boolean }
     setUsername(mailConfig.data.username);
     setFrom(mailConfig.data.from);
     setFromName(mailConfig.data.fromName || "RA · RalpRong（芮傲）的博客");
-    if (!testTo && mailConfig.data.from) setTestTo(mailConfig.data.from);
-  }, [mailConfig.data, testTo]);
+    if (mailConfig.data.from) {
+      setTestTo((prev) => prev || mailConfig.data.from);
+    }
+  }, [mailConfig.data]);
 
   const saveSettings = useMutation({
     mutationFn: () => api.adminUpdateSecuritySettings({
       token, mode, powDifficulty: difficulty,
     }),
     onSuccess: () => {
-      setMsg(mirror ? "本机无感知校验难度已保存。" : "注册安全设置已保存。");
+      showMsg(mirror ? "本机无感知校验难度已保存。" : "注册安全设置已保存。");
       queryClient.invalidateQueries({ queryKey: ["auth-config"] });
     },
-    onError: (e) => setMsg(e instanceof Error ? e.message : "保存失败"),
+    onError: (e) => showMsg(e instanceof Error ? e.message : "保存失败", true),
   });
   const saveMail = useMutation({
     mutationFn: () => api.adminSaveMailConfig({
@@ -781,18 +785,25 @@ function SecuritySettings({ token, mirror }: { token: string; mirror?: boolean }
       username: username.trim(), password: smtpPassword,
       from: from.trim(), fromName: fromName.trim(),
     }),
-    onSuccess: () => {
+    onSuccess: (data) => {
       setSmtpPassword("");
-      setMsg("SMTP 配置已保存到站点私有文件，密码不会回显。");
+      setSecure(data.secure);
+      showMsg(
+        `SMTP 配置已保存：${data.host}:${data.port}（${data.secure ? "SSL/TLS 直连" : "STARTTLS"}），密码加密存储、不会回显。现在可以发送测试邮件。`,
+      );
       queryClient.invalidateQueries({ queryKey: ["mail-config"] });
       queryClient.invalidateQueries({ queryKey: ["auth-config"] });
     },
-    onError: (e) => setMsg(e instanceof Error ? e.message : "SMTP 配置保存失败"),
+    onError: (e) => showMsg(
+      `SMTP 配置保存失败：${e instanceof Error ? e.message : "未知错误"}`, true,
+    ),
   });
   const testMail = useMutation({
     mutationFn: () => api.adminTestMailConfig({ token, to: testTo.trim() }),
-    onSuccess: (data) => setMsg(data.message),
-    onError: (e) => setMsg(e instanceof Error ? e.message : "测试邮件发送失败"),
+    onSuccess: (data) => showMsg(data.message),
+    onError: (e) => showMsg(
+      e instanceof Error ? e.message : "测试邮件发送失败：未知错误", true,
+    ),
   });
 
   return (
@@ -845,16 +856,17 @@ function SecuritySettings({ token, mirror }: { token: string; mirror?: boolean }
             onSubmit={(e: FormEvent) => {
               e.preventDefault();
               if (!host.trim() || !from.trim()) {
-                setMsg("请填写 SMTP 主机和发件邮箱");
+                setMsgError(true);
+                setMsg("请填写 SMTP 主机和发件邮箱（Gmail 主机填 smtp.gmail.com）。");
                 return;
               }
               saveMail.mutate();
             }}>
             <p className="text-sm font-medium">SMTP 发信配置</p>
             <p className="text-[13px] leading-relaxed text-[var(--ink-subtle)]">
-              配置保存在站点私有文件，不进数据库和公开源码。独立部署可用 SMTP_* 环境变量覆盖页面配置。
+              配置保存在站点数据库（密码加密存储、不回显），不进公开源码。独立部署可用 SMTP_* 环境变量覆盖页面配置。Gmail：主机 smtp.gmail.com、端口 587 不勾 SSL 直连（465 才勾），密码用应用专用密码（空格会自动去掉）。
               {mailConfig.data?.configured
-                ? ` 当前已配置（来源：${mailConfig.data.source === "env" ? "环境变量" : "私有文件"}）。`
+                ? ` 当前已配置：${mailConfig.data.host}:${mailConfig.data.port}（来源：${mailConfig.data.source === "env" ? "环境变量" : mailConfig.data.source === "db" ? "页面保存" : "私有文件"}）。`
                 : " 当前未配置。"}
             </p>
             <div className="grid gap-3 sm:grid-cols-[1fr_130px]">
@@ -919,7 +931,14 @@ function SecuritySettings({ token, mirror }: { token: string; mirror?: boolean }
             </div>
           </form>
         )}
-        {msg && <p className="text-sm text-[var(--ink-muted)]" role="status">{msg}</p>}
+        {msg && (
+          <p className="rounded-xl p-3 text-sm leading-relaxed" role="status"
+            style={msgError
+              ? { background: "var(--danger-tint)", color: "var(--danger)" }
+              : { background: "var(--accent-tint)", color: "var(--ink-muted)" }}>
+            {msg}
+          </p>
+        )}
       </section>
     </>
   );
