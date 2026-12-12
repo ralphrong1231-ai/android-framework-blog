@@ -1,5 +1,5 @@
 {
-  "description": "芮傲（RalpRong，简写 RA）的个人博客：AOSP 项目实战/故障复盘文章、分类标签、关于；Android Framework 面试学习为其中一个专栏（28模块254知识点三档、77真题、项目卡）；邮箱注册/找回密码、无感知 PoW 防批量注册、管理员 ruiao 页面内增删改、收藏与个人进度；GitHub 镜像/APP 为完整本机账号。赛博霓虹风。",
+  "description": "芮傲（RalpRong，简写 RA）的个人博客：AOSP 项目实战/故障复盘文章、分类标签、关于；Android Framework 面试学习为其中一个专栏（28模块254知识点三档、77真题、项目卡）；注册必须邮箱验证码（邮箱找回密码、无感知 PoW 防批量注册、限流锁定），管理员 ruiao 页面内增删改、收藏与个人进度；GitHub 镜像/APP 已关闭无验证码本机注册（已有本机账号可登录），新注册统一主站。赛博霓虹风。",
   "entry": "client/dist/index.html",
   "name": "RA · RalpRong（芮傲）的博客",
   "platformVersion": 33,
