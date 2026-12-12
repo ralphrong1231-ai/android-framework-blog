@@ -16,7 +16,7 @@ export interface Ctx {
   spaceDir: string;
   viewer?: { source?: string; delegate?: boolean };
   clientIp?: string;
-  defaultRegistrationMode?: "email" | "open" | "closed";
+  defaultRegistrationMode?: "email" | "closed";
   defaultPowDifficulty?: number;
   executePrivileged(contract: { name: string }, args: any): Promise<any>;
 }
