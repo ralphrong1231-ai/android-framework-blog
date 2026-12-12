@@ -1,4 +1,4 @@
-// 初始博客文章：取自 Suzuki 笔记站 Ra Android Notes 的代表作（原文链接见 sourceUrl），非编造。
+// 初始博客文章：取自芮傲（RalpRong）笔记站 Ra Android Notes 的代表作（原文链接见 sourceUrl），非编造。
 export interface SeedArticle { title: string; category: string; tags: string[]; summary: string; body: string; status: string; sourceUrl: string; date: string }
 export const SEED_ARTICLES: SeedArticle[] = [
  {
