@@ -19,6 +19,9 @@
   文章点赞/评论/收藏、知识点私人笔记、错题本（闪卡/抽题答错自动入册）、
   学习打卡（连续天数）、模拟面试记录；进度/收藏/笔记/错题/打卡/历史
   全部跟账号云同步，换设备登录还在
+- Android APP 下载入口：首页 Hero、关于页、页脚三处「下载 Android APP」按钮
+  （Android 7.0+ · 约 825 KB），一键下载
+  https://ralphrong1231-ai.github.io/android-framework-study/RA-blog.apk
 - 密码 PBKDF2-SHA256 哈希存储，会话为服务端 session（只存 token 哈希）
 
 ## 本地开发
