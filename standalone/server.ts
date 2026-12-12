@@ -87,4 +87,4 @@ const server = Bun.serve({
     return new Response("前端未构建：先运行 bun run build", { status: 503 });
   },
 });
-console.log(`Suzuki blog listening on http://localhost:${server.port}  db=${dbPath}`);
+console.log(`RA · RalpRong blog listening on http://localhost:${server.port}  db=${dbPath}`);

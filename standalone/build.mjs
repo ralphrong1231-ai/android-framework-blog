@@ -50,9 +50,9 @@ const html = `<!doctype html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="dark light" />
-<meta name="author" content="Suzuki" />
-<meta name="description" content="Suzuki 的博客：AOSP / Framework 项目实战、故障复盘与面试学习专栏（254 个知识点、77 道真题、精简/全面/详解三档）。" />
-<title>Suzuki 的博客 · Android Framework</title>
+<meta name="author" content="芮傲 (RalpRong / RA)" />
+<meta name="description" content="RA · RalpRong（芮傲）的个人博客：AOSP / Android Framework 项目实战与故障复盘文章，Framework 面试学习为专栏（254 个知识点、77 道真题、精简/全面/详解三档）。" />
+<title>RA · RalpRong（芮傲）的博客</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23010102'/%3E%3Ctext x='50' y='68' font-size='52' text-anchor='middle' fill='%235e6ad2' font-family='sans-serif' font-weight='600'%3ES%3C/text%3E%3C/svg%3E" />
 <style>${css}</style>
 </head>
