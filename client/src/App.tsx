@@ -18,7 +18,8 @@ import {
   ALL_KP, DELETED_KP, KNOWLEDGE, TOTAL_KP, kpKey, rebuildKnowledge, type KpRef,
 } from "./data/knowledge";
 import {
-  AccountPage, ArticleEditor, ArticlePage, ArticleRow, ArticlesPage, AboutPage,
+  AccountPage, AndroidAppDownloadButton, ANDROID_APP_DOWNLOAD_URL, ANDROID_APP_META, ArticleEditor, ArticlePage,
+  ArticleRow, ArticlesPage, AboutPage,
   AvatarBadge, CategoriesPage, DeepView, KpEditor, PROFILE, ProfileMetaChips, SkillChips,
   displayName, fmtDate,
   type Article, type ArticleFormValues, type BlogUser, type KpFormValues,
@@ -1134,10 +1135,22 @@ export function App({ blog = false }: { blog?: boolean }) {
                   onClick={() => go({ kind: "column" })}>Framework 专栏</button>
                 <button type="button" className="min-h-0 text-[var(--ink-subtle)]"
                   onClick={() => go({ kind: "about" })}>关于</button>
+                <a href={ANDROID_APP_DOWNLOAD_URL}
+                  download="RA-blog.apk" target="_blank" rel="noreferrer"
+                  aria-label={`下载 Android APP（${ANDROID_APP_META}）`}
+                  className="inline-flex items-center gap-1 font-medium no-underline"
+                  style={{ color: "var(--accent2-soft)", textShadow: "0 0 12px var(--glow-magenta)" }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 3v11" /><path d="m7 10 5 5 5-5" /><path d="M4 21h16" />
+                  </svg>
+                  下载 Android APP
+                </a>
               </nav>
             </div>
             <p className="mono mt-3 text-xs text-[var(--ink-tertiary)]">
               © {new Date().getFullYear()} RalpRong · 芮傲（RA）— 把踩过的坑，写成能复用的答案。
+              <span className="ml-2">Android APP · {ANDROID_APP_META}</span>
             </p>
           </footer>
         </main>
@@ -1462,7 +1475,11 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, user, history
               onClick={() => onNavigate({ kind: "about" })}>关于我</button>
             <button type="button" className="btn-secondary px-5 py-3"
               onClick={() => onNavigate({ kind: "column" })}>Framework 学习专栏</button>
+            <AndroidAppDownloadButton />
           </div>
+          <p className="mono rise mt-2.5 text-xs text-[var(--ink-tertiary)]" style={{ animationDelay: "0.44s" }}>
+            Android APP · {ANDROID_APP_META}
+          </p>
           <dl className="rise mt-9 grid grid-cols-4 gap-3 pt-6"
             style={{ borderTop: "1px solid var(--hairline)", animationDelay: "0.48s" }}>
             {[

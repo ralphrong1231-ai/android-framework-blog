@@ -72,6 +72,31 @@ export function BlogTitle({ eyebrow, title, desc }: { eyebrow?: string; title: s
   );
 }
 
+/* Android APP 下载（APK 托管在 GitHub Pages，点击一键下载） */
+export const ANDROID_APP_DOWNLOAD_URL =
+  "https://ralphrong1231-ai.github.io/android-framework-study/RA-blog.apk";
+export const ANDROID_APP_META = "Android 7.0+ · 约 825 KB";
+
+export function AndroidAppDownloadButton({ variant = "secondary", compact = false }: {
+  variant?: "primary" | "secondary";
+  compact?: boolean;
+}) {
+  return (
+    <a href={ANDROID_APP_DOWNLOAD_URL} download="RA-blog.apk" target="_blank" rel="noreferrer"
+      aria-label={`下载 Android APP（${ANDROID_APP_META}）`}
+      className={`${variant === "primary" ? "btn-primary" : "btn-secondary"} inline-flex items-center gap-2 no-underline ${compact ? "px-4 py-2.5" : "px-5 py-3"}`}
+      style={variant === "secondary"
+        ? { borderColor: "var(--accent2)", color: "var(--accent2-soft)", boxShadow: "0 0 18px -8px var(--glow-magenta)" }
+        : undefined}>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M12 3v11" /><path d="m7 10 5 5 5-5" /><path d="M4 21h16" />
+      </svg>
+      下载 Android APP
+    </a>
+  );
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="block">
@@ -857,6 +882,24 @@ export function AboutPage({ articleCount, kpTotal, onArticles, onColumn }: {
           <p className="mt-1 text-sm text-[var(--ink-subtle)]">专栏知识点 →</p>
         </button>
       </div>
+      {/* Android APP 下载 */}
+      <section aria-label="Android APP 下载" className="panel spot reveal relative mt-4 overflow-hidden p-5 sm:p-6">
+        <div className="orb" aria-hidden="true"
+          style={{ width: 220, height: 220, top: -100, right: -60, background: "var(--glow-cyan)", opacity: 0.4 }} />
+        <div className="relative z-10 flex flex-wrap items-center gap-4">
+          <div className="min-w-[230px] flex-1">
+            <p className="mono text-xs tracking-[0.14em]" style={{ color: "var(--accent-hover)" }}>
+              &gt; ANDROID APP
+            </p>
+            <h3 className="display-tight mt-1.5 text-[18px]">把博客装进口袋</h3>
+            <p className="mt-1 text-sm leading-[1.8] text-[var(--ink-muted)]">
+              博客与 Framework 学习专栏的 Android 版，点击直接下载安装包。
+              <span className="mono ml-1 text-[13px] text-[var(--ink-subtle)]">{ANDROID_APP_META}</span>
+            </p>
+          </div>
+          <AndroidAppDownloadButton variant="primary" />
+        </div>
+      </section>
       <p className="mt-6 text-sm leading-relaxed text-[var(--ink-subtle)]">
         更早的笔记在 <a href="https://galphrui.github.io/ralphrong/" target="_blank" rel="noreferrer"
           style={{ color: "var(--accent-hover)" }}>Ra Android Notes</a>（148 篇），
