@@ -1,32 +1,56 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, asc, desc, eq, like, or } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lt, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { KNOWLEDGE } from "../../client/src/data/knowledge";
 import { MODULES } from "../../client/src/data/modules";
 import { SEED_ARTICLES } from "../../shared/seedArticles";
 import { IMPORTED_ARTICLES } from "./importedArticles";
+import { privileged } from "@space/privileged";
 
 /* ---------- 密码与会话（PBKDF2-SHA256 + 服务端 session） ---------- */
+// 只把这类错误文案返回给访客；数据库/发信等内部错误在独立部署层统一打码。
+export class UserFacingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UserFacingError";
+  }
+}
+function fail(message: string): never {
+  throw new UserFacingError(message);
+}
+
 const enc = new TextEncoder();
 const toHex = (buf: ArrayBuffer | Uint8Array) =>
   [...new Uint8Array(buf as ArrayBuffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => new Uint8Array(hex.match(/../g)?.map((h) => parseInt(h, 16)) ?? []);
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
 
+const PASSWORD_ITERATIONS = 600000;
 async function hashPassword(password: string): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt: salt as unknown as ArrayBuffer, iterations: 120000 }, key, 256);
-  return `120000:${toHex(salt)}:${toHex(bits)}`;
+    { name: "PBKDF2", hash: "SHA-256", salt: salt as unknown as ArrayBuffer, iterations: PASSWORD_ITERATIONS }, key, 256);
+  return `${PASSWORD_ITERATIONS}:${toHex(salt)}:${toHex(bits)}`;
 }
 async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [iterStr, saltHex, hashHex] = stored.split(":");
   if (!iterStr || !saltHex || !hashHex) return false;
+  const iterations = Number(iterStr);
+  if (!Number.isInteger(iterations) || iterations < 10000 || iterations > 2000000) return false;
   const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt: fromHex(saltHex) as unknown as ArrayBuffer, iterations: Number(iterStr) }, key, 256);
-  return toHex(bits) === hashHex;
+    { name: "PBKDF2", hash: "SHA-256", salt: fromHex(saltHex) as unknown as ArrayBuffer, iterations }, key, 256);
+  return timingSafeEqual(toHex(bits), hashHex);
 }
+// 用户不存在时也跑一次同成本校验，减少用响应时间枚举账号的空间。
+const DUMMY_PASSWORD_HASH =
+  `${PASSWORD_ITERATIONS}:00112233445566778899aabbccddeeff:${"0".repeat(64)}`;
 async function tokenHash(token: string): Promise<string> {
   return toHex(await crypto.subtle.digest("SHA-256", enc.encode(token)));
 }
@@ -34,15 +58,18 @@ async function tokenHash(token: string): Promise<string> {
 type Db = ReturnType<Ctx["db"]>;
 type UserRow = typeof schema.users.$inferSelect;
 
-async function ensureAdmin(db: Db) {
+async function ensureAdmin(ctx: Ctx, db: Db) {
   const [existing] = await db.select().from(schema.users).where(eq(schema.users.username, "ruiao"));
   if (!existing) {
+    // 初始密码只来自环境变量或私有文件随机生成，公开源码不含默认密码。
+    const initial = await ctx.executePrivileged(
+      privileged.getInitialAdminPassword,
+      { spaceDir: ctx.spaceDir },
+    );
     // 并发首访（多端同时打开）时另一个请求可能已插入，冲突直接忽略而非 500。
     await db.insert(schema.users).values({
       username: "ruiao",
-      // 管理员初始密码：由环境变量 ADMIN_INITIAL_PASSWORD 注入（见 .env.example），
-      // 未设置时用站长指定的默认值；首次登录后必须在账号页改掉。
-      passwordHash: await hashPassword(process.env.ADMIN_INITIAL_PASSWORD || "ruiao1231"),
+      passwordHash: await hashPassword(initial.password),
       role: "admin",
     }).onConflictDoNothing();
   }
@@ -135,12 +162,12 @@ async function currentUser(db: Db, token?: string): Promise<UserRow | null> {
 }
 async function requireUser(db: Db, token?: string): Promise<UserRow> {
   const user = await currentUser(db, token);
-  if (!user) throw new Error("请先登录");
+  if (!user) fail("请先登录");
   return user;
 }
 async function requireAdmin(db: Db, token?: string): Promise<UserRow> {
   const user = await requireUser(db, token);
-  if (user.role !== "admin") throw new Error("只有管理员（ruiao）能修改内容");
+  if (user.role !== "admin") fail("只有管理员（ruiao）能修改内容");
   return user;
 }
 async function newSession(db: Db, userId: number): Promise<string> {
@@ -152,7 +179,9 @@ async function newSession(db: Db, userId: number): Promise<string> {
   return token;
 }
 const publicUser = (u: UserRow) => ({
-  id: u.id, username: u.username, role: u.role, nickname: u.nickname, avatar: u.avatar,
+  id: u.id, username: u.username, email: u.email ?? "",
+  emailVerified: !!u.emailVerifiedAt,
+  role: u.role, nickname: u.nickname, avatar: u.avatar,
 });
 
 // 学习打卡：客户端传本地日期，只接受服务器时间 ±2 天内（跨时区容错），防补打卡刷天数。
@@ -165,6 +194,454 @@ async function touchCheckin(db: Db, userId: number, today?: string) {
 }
 
 const tokenField = z.string().max(128).optional();
+
+/* ---------- 注册安全：邮箱验证码 / PoW / 蜜罐 / 限流 ----------
+ * Muse 主站 action 上下文不提供客户端 IP，因此主站使用邮箱+设备+全局限流；
+ * SMTP 通过 privileged 通道真发，配置保存在站点 .private/ 私有文件。
+ * 独立部署版由 standalone/server.ts 注入真实 IP，SMTP 可用环境变量或同一私有配置。
+ */
+type RegistrationMode = "email" | "open" | "closed";
+type PowPurpose = "register" | "login" | "send_code" | "reset";
+interface MailMessage { to: string; subject: string; text: string }
+type SecurityCtx = Ctx & {
+  clientIp?: string;
+  emailDeliveryConfigured?: boolean;
+  defaultRegistrationMode?: RegistrationMode;
+  defaultPowDifficulty?: number;
+  sendEmail?: (message: MailMessage) => Promise<void>;
+};
+const CODE_TTL_SECONDS = 600;
+const CODE_RESEND_COOLDOWN_SECONDS = 60;
+const CODE_MAX_ATTEMPTS = 5;
+const POW_TTL_SECONDS = 600;
+const POW_MIN_AGE_MS = 1200;
+
+async function getMeta(db: Db, key: string): Promise<string | null> {
+  const [row] = await db.select().from(schema.meta).where(eq(schema.meta.key, key));
+  return row?.value ?? null;
+}
+async function setMeta(db: Db, key: string, value: string) {
+  await db.insert(schema.meta).values({ key, value }).onConflictDoUpdate({
+    target: schema.meta.key, set: { value },
+  });
+}
+async function securitySettings(ctx: Ctx, db: Db): Promise<{
+  mode: RegistrationMode; powDifficulty: number;
+}> {
+  const securityCtx = ctx as SecurityCtx;
+  const modeRaw = (await getMeta(db, "registration_mode")) ||
+    securityCtx.defaultRegistrationMode || "email";
+  const mode: RegistrationMode =
+    modeRaw === "open" || modeRaw === "closed" ? modeRaw : "email";
+  const difficultyRaw = Number(
+    (await getMeta(db, "pow_difficulty")) ||
+    securityCtx.defaultPowDifficulty || 16,
+  );
+  const powDifficulty = Number.isFinite(difficultyRaw)
+    ? Math.min(22, Math.max(10, Math.round(difficultyRaw)))
+    : 16;
+  return { mode, powDifficulty };
+}
+async function mailConfigStatus(ctx: Ctx) {
+  const securityCtx = ctx as SecurityCtx;
+  if (typeof securityCtx.emailDeliveryConfigured === "boolean" && securityCtx.sendEmail) {
+    return {
+      configured: securityCtx.emailDeliveryConfigured,
+      source: "standalone", host: "", port: 587, secure: false,
+      username: "", hasPassword: false, from: "", fromName: "",
+    };
+  }
+  return ctx.executePrivileged(privileged.getMailConfigStatus, {
+    spaceDir: ctx.spaceDir,
+  });
+}
+async function emailDeliveryConfigured(ctx: Ctx): Promise<boolean> {
+  return (await mailConfigStatus(ctx)).configured;
+}
+async function deliverEmail(ctx: Ctx, message: MailMessage) {
+  const securityCtx = ctx as SecurityCtx;
+  if (securityCtx.sendEmail) {
+    await securityCtx.sendEmail(message);
+    return;
+  }
+  await ctx.executePrivileged(privileged.sendMail, {
+    spaceDir: ctx.spaceDir,
+    to: message.to,
+    subject: message.subject,
+    text: message.text,
+  });
+}
+async function authConfig(ctx: Ctx, db: Db) {
+  const settings = await securitySettings(ctx, db);
+  return {
+    mode: settings.mode,
+    registrationOpen: settings.mode !== "closed",
+    emailDeliveryConfigured: await emailDeliveryConfigured(ctx),
+    powDifficulty: settings.powDifficulty,
+    codeTtlSeconds: CODE_TTL_SECONDS,
+    resendCooldownSeconds: CODE_RESEND_COOLDOWN_SECONDS,
+  };
+}
+
+const emailField = z.string().trim().toLowerCase().min(3, "请输入邮箱").max(254, "邮箱太长")
+  .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "邮箱格式不对");
+const passwordField = z.string().min(8, "密码至少 8 位").max(72, "密码最多 72 位");
+const deviceIdField = z.string().trim().min(8).max(128)
+  .regex(/^[A-Za-z0-9_-]+$/).optional();
+const powProofField = z.object({
+  challengeId: z.string().min(16).max(64),
+  counter: z.number().int().min(0).max(100000000),
+}).optional();
+const antiBotFields = {
+  // 蜜罐：正常访客看不见也填不到，批量脚本常会把所有字段填满。
+  website: z.string().max(200).optional().default(""),
+  deviceId: deviceIdField,
+  formStartedAt: z.number().int().positive().optional(),
+  interactionCount: z.number().int().min(0).max(10000).optional(),
+};
+interface AntiBotArgs {
+  website?: string;
+  deviceId?: string;
+  formStartedAt?: number;
+  interactionCount?: number;
+  pow?: { challengeId: string; counter: number };
+}
+
+function validatePasswordPolicy(password: string, identifiers: string[] = []) {
+  if (password.length < 8 || password.length > 72) fail("密码至少 8 位、最多 72 位");
+  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    fail("密码需同时包含字母和数字");
+  }
+  if (/^(.)\1+$/.test(password)) fail("密码不能是同一个字符重复");
+  const lower = password.toLowerCase();
+  for (const identifier of identifiers) {
+    const part = identifier.toLowerCase().split("@")[0] ?? "";
+    if (part.length >= 4 && lower.includes(part)) {
+      fail("密码不能包含邮箱前缀或用户名");
+    }
+  }
+}
+function cleanNickname(value: string): string {
+  const nickname = value.trim();
+  if (nickname.length > 24) fail("昵称最多 24 个字符");
+  if (/[<>\u0000-\u001f\u007f]/.test(nickname)) fail("昵称包含不允许的字符");
+  return nickname;
+}
+const AVATAR_IDS = new Set([
+  "", "fox", "panda", "rocket", "robot", "alien", "owl",
+  "octopus", "fire", "bolt", "wave", "headphones", "book",
+]);
+function cleanUserText(value: string, max: number, label: string): string {
+  if (value.length > max) fail(`${label}最多 ${max} 字`);
+  // 去掉控制字符（保留换行/制表），渲染层再由 React 转义，双层防注入。
+  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+}
+
+type RateDimension = [string, string];
+function authDimensions(
+  ctx: Ctx, identifier: string, deviceId?: string,
+): RateDimension[] {
+  const dimensions: RateDimension[] = [
+    ["identifier", identifier.toLowerCase()],
+    ["device", deviceId || "no-device"],
+    ["global", "all"],
+  ];
+  const ip = (ctx as SecurityCtx).clientIp;
+  if (ip) dimensions.push(["ip", ip]);
+  return dimensions;
+}
+async function rateBucket(action: string, dimension: string, value: string) {
+  return tokenHash(`${action}:${dimension}:${value.toLowerCase()}`);
+}
+async function recordRate(
+  db: Db, action: string, dimensions: RateDimension[], success = true,
+) {
+  const now = new Date();
+  for (const [dimension, value] of dimensions) {
+    await db.insert(schema.authRateEvents).values({
+      bucketKey: await rateBucket(action, dimension, value),
+      action,
+      success: success ? 1 : 0,
+      createdAt: now,
+    });
+  }
+}
+async function countRate(
+  db: Db, action: string, dimension: string, value: string,
+  windowMs: number, success?: boolean,
+): Promise<number> {
+  const rows = await db.select().from(schema.authRateEvents).where(and(
+    eq(schema.authRateEvents.bucketKey, await rateBucket(action, dimension, value)),
+    eq(schema.authRateEvents.action, action),
+    gte(schema.authRateEvents.createdAt, new Date(Date.now() - windowMs)),
+  ));
+  return rows.filter((r) => success === undefined || (r.success === 1) === success).length;
+}
+async function enforceRate(
+  db: Db, action: string, dimensions: RateDimension[],
+  limits: { dimension: string; windowMs: number; max: number; success?: boolean }[],
+  message = "操作太频繁，请稍后再试",
+) {
+  const byDimension = new Map(dimensions);
+  for (const limit of limits) {
+    const value = byDimension.get(limit.dimension);
+    if (!value) continue;
+    const count = await countRate(
+      db, action, limit.dimension, value, limit.windowMs, limit.success,
+    );
+    if (count >= limit.max) fail(message);
+  }
+}
+async function cleanupSecurityRows(db: Db) {
+  const now = Date.now();
+  await db.delete(schema.authRateEvents)
+    .where(lt(schema.authRateEvents.createdAt, new Date(now - 7 * 24 * 3600 * 1000)));
+  await db.delete(schema.powChallenges)
+    .where(lt(schema.powChallenges.expiresAt, new Date(now - 3600 * 1000)));
+  await db.delete(schema.emailVerificationCodes)
+    .where(lt(schema.emailVerificationCodes.expiresAt, new Date(now - 24 * 3600 * 1000)));
+}
+
+function leadingZeroBits(bytes: Uint8Array): number {
+  let bits = 0;
+  for (const byte of bytes) {
+    if (byte === 0) {
+      bits += 8;
+      continue;
+    }
+    bits += Math.clz32(byte) - 24;
+    break;
+  }
+  return bits;
+}
+async function issuePowChallenge(
+  ctx: Ctx, db: Db, purpose: PowPurpose, deviceId?: string,
+) {
+  await cleanupSecurityRows(db);
+  const dimensions = authDimensions(ctx, purpose, deviceId);
+  await enforceRate(db, "pow_issue", dimensions, [
+    { dimension: "device", windowMs: 3600 * 1000, max: 60 },
+    { dimension: "ip", windowMs: 3600 * 1000, max: 60 },
+    { dimension: "global", windowMs: 3600 * 1000, max: 1000 },
+  ]);
+  await recordRate(db, "pow_issue", dimensions);
+  const settings = await securitySettings(ctx, db);
+  const difficulty = purpose === "login"
+    ? Math.max(12, settings.powDifficulty - 2)
+    : settings.powDifficulty;
+  const id = toHex(crypto.getRandomValues(new Uint8Array(16)));
+  const nonce = toHex(crypto.getRandomValues(new Uint8Array(16)));
+  const expiresAt = new Date(Date.now() + POW_TTL_SECONDS * 1000);
+  await db.insert(schema.powChallenges).values({
+    id, purpose, nonce, difficulty, expiresAt, createdAt: new Date(),
+  });
+  return {
+    challengeId: id,
+    nonce,
+    difficulty,
+    expiresAt: expiresAt.toISOString(),
+    minAgeMs: POW_MIN_AGE_MS,
+  };
+}
+async function verifyPow(
+  db: Db, purpose: PowPurpose, args: AntiBotArgs,
+) {
+  if (args.website?.trim()) fail("安全校验未通过，请稍后再试");
+  if (!args.pow) fail("安全校验尚未完成，请稍候再提交");
+  const [challenge] = await db.select().from(schema.powChallenges)
+    .where(eq(schema.powChallenges.id, args.pow.challengeId));
+  if (
+    !challenge || challenge.purpose !== purpose || challenge.usedAt ||
+    challenge.expiresAt.getTime() < Date.now()
+  ) {
+    fail("安全校验已过期，请刷新后重试");
+  }
+  if (Date.now() - challenge.createdAt.getTime() < POW_MIN_AGE_MS) {
+    fail("安全校验尚未完成，请稍候再提交");
+  }
+  if (
+    args.formStartedAt &&
+    Date.now() - args.formStartedAt < 800 &&
+    (args.interactionCount ?? 0) === 0
+  ) {
+    fail("安全校验尚未完成，请稍候再提交");
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest(
+    "SHA-256",
+    enc.encode(`${challenge.id}:${challenge.nonce}:${args.pow.counter}`),
+  ));
+  if (leadingZeroBits(digest) < challenge.difficulty) {
+    const attempts = challenge.attempts + 1;
+    await db.update(schema.powChallenges).set({
+      attempts,
+      usedAt: attempts >= 5 ? new Date() : null,
+    }).where(eq(schema.powChallenges.id, challenge.id));
+    fail("安全校验未通过，请刷新后重试");
+  }
+  await db.update(schema.powChallenges)
+    .set({ usedAt: new Date() })
+    .where(eq(schema.powChallenges.id, challenge.id));
+}
+
+async function findUserByEmail(db: Db, email: string): Promise<UserRow | null> {
+  const [user] = await db.select().from(schema.users)
+    .where(eq(schema.users.email, email.toLowerCase()));
+  return user ?? null;
+}
+async function findUserByIdentifier(db: Db, identifier: string): Promise<UserRow | null> {
+  const value = identifier.trim();
+  const [direct] = await db.select().from(schema.users).where(or(
+    eq(schema.users.email, value.toLowerCase()),
+    eq(schema.users.username, value),
+  ));
+  if (direct) return direct;
+  const rows = await db.select().from(schema.users);
+  return rows.find((u) => u.username.toLowerCase() === value.toLowerCase()) ?? null;
+}
+async function verifyEmailCode(
+  db: Db, email: string, purpose: "register" | "reset", code: string,
+) {
+  if (!/^\d{6}$/.test(code.trim())) fail("验证码不对或已过期");
+  const rows = await db.select().from(schema.emailVerificationCodes).where(and(
+    eq(schema.emailVerificationCodes.email, email),
+    eq(schema.emailVerificationCodes.purpose, purpose),
+  )).orderBy(desc(schema.emailVerificationCodes.createdAt));
+  const row = rows.find((r) => !r.consumedAt && r.expiresAt.getTime() >= Date.now());
+  if (!row || row.attempts >= CODE_MAX_ATTEMPTS) fail("验证码不对或已过期");
+  const attempts = row.attempts + 1;
+  await db.update(schema.emailVerificationCodes).set({
+    attempts,
+    consumedAt: attempts >= CODE_MAX_ATTEMPTS ? new Date() : null,
+  }).where(eq(schema.emailVerificationCodes.id, row.id));
+  const ok = await verifyPassword(`${email}:${purpose}:${code.trim()}`, row.codeHash);
+  if (!ok) fail("验证码不对或已过期");
+  await db.update(schema.emailVerificationCodes)
+    .set({ consumedAt: new Date() })
+    .where(eq(schema.emailVerificationCodes.id, row.id));
+}
+async function sendVerificationCode(
+  ctx: Ctx, db: Db,
+  args: AntiBotArgs & { email: string; purpose: "register" | "reset" },
+) {
+  const settings = await securitySettings(ctx, db);
+  const config = await authConfig(ctx, db);
+  if (args.purpose === "register" && settings.mode === "closed") {
+    fail("站长已关闭新用户注册");
+  }
+  await verifyPow(db, "send_code", args);
+  const dimensions = authDimensions(ctx, args.email, args.deviceId);
+  await enforceRate(db, `send_code_${args.purpose}`, dimensions, [
+    { dimension: "identifier", windowMs: CODE_RESEND_COOLDOWN_SECONDS * 1000, max: 1 },
+    { dimension: "identifier", windowMs: 3600 * 1000, max: 5 },
+    { dimension: "identifier", windowMs: 24 * 3600 * 1000, max: 10 },
+    { dimension: "device", windowMs: 3600 * 1000, max: 10 },
+    { dimension: "ip", windowMs: 3600 * 1000, max: 10 },
+    { dimension: "global", windowMs: 3600 * 1000, max: 100 },
+  ], "验证码发送太频繁，请稍后再试");
+  await recordRate(db, `send_code_${args.purpose}`, dimensions);
+  if (args.purpose === "register" && settings.mode === "open") {
+    return {
+      ok: true, ...config,
+      message: "站长已临时开放注册，无需邮箱验证码。",
+    };
+  }
+  if (!config.emailDeliveryConfigured) {
+    return {
+      ok: false, ...config,
+      message: "站长尚未配置发信通道，暂时无法发送邮箱验证码。请联系站长配置 SMTP，或由管理员在个人中心临时开放注册。",
+    };
+  }
+  const existing = await findUserByEmail(db, args.email);
+  const shouldSend = args.purpose === "register"
+    ? !existing
+    : !!existing && existing.disabled !== 1;
+  const genericMessage = args.purpose === "register"
+    ? "如果这个邮箱可用，验证码已发送，10 分钟内有效。"
+    : "如果这个邮箱已注册，验证码已发送，10 分钟内有效。";
+  if (!shouldSend) {
+    return { ok: true, ...config, message: genericMessage };
+  }
+  await db.update(schema.emailVerificationCodes)
+    .set({ consumedAt: new Date() })
+    .where(and(
+      eq(schema.emailVerificationCodes.email, args.email),
+      eq(schema.emailVerificationCodes.purpose, args.purpose),
+      sql`${schema.emailVerificationCodes.consumedAt} IS NULL`,
+    ));
+  const randomWord = crypto.getRandomValues(new Uint32Array(1))[0] ?? 0;
+  const code = String(randomWord % 1000000).padStart(6, "0");
+  const [created] = await db.insert(schema.emailVerificationCodes).values({
+    email: args.email,
+    purpose: args.purpose,
+    codeHash: await hashPassword(`${args.email}:${args.purpose}:${code}`),
+    expiresAt: new Date(Date.now() + CODE_TTL_SECONDS * 1000),
+    createdAt: new Date(),
+  }).returning();
+  try {
+    await deliverEmail(ctx, {
+      to: args.email,
+      subject: args.purpose === "register"
+        ? "RA 博客注册验证码"
+        : "RA 博客重置密码验证码",
+      text: [
+        `你的验证码是：${code}`,
+        "",
+        "验证码 10 分钟内有效，最多尝试 5 次。",
+        "如果不是你本人操作，请忽略这封邮件，不要把验证码告诉任何人。",
+        "",
+        "RA · RalpRong（芮傲）的博客",
+      ].join("\n"),
+    });
+  } catch (error) {
+    if (created) {
+      await db.update(schema.emailVerificationCodes)
+        .set({ consumedAt: new Date() })
+        .where(eq(schema.emailVerificationCodes.id, created.id));
+    }
+    console.error("email delivery failed", error instanceof Error ? error.name : "unknown");
+    if (args.purpose === "reset") {
+      return { ok: true, ...config, message: genericMessage };
+    }
+    return {
+      ok: false, ...config,
+      message: "验证码发送失败，请稍后再试，或联系站长检查发信配置。",
+    };
+  }
+  return { ok: true, ...config, message: genericMessage };
+}
+async function requireMaintenanceAccess(ctx: Ctx, db: Db, token?: string) {
+  const viewer = ctx.viewer;
+  if (viewer?.source === "local" && viewer.delegate) return;
+  await requireAdmin(db, token);
+}
+async function sensitiveRateLimit(
+  db: Db, action: string, userId: number, max: number, windowMs: number,
+) {
+  const dimensions: RateDimension[] = [["user", String(userId)], ["global", "all"]];
+  await enforceRate(db, action, dimensions, [
+    { dimension: "user", windowMs, max },
+  ]);
+  await recordRate(db, action, dimensions);
+}
+async function publicRateLimit(ctx: Ctx, db: Db, action: string) {
+  const dimensions = authDimensions(ctx, action);
+  await enforceRate(db, action, dimensions, [
+    { dimension: "ip", windowMs: 3600 * 1000, max: 120 },
+    { dimension: "global", windowMs: 3600 * 1000, max: 600 },
+  ], "请求太频繁，请稍后再试");
+  await recordRate(db, action, dimensions);
+}
+function cleanSourceUrl(value: string): string {
+  const url = value.trim();
+  if (!url) return "";
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { fail("原文链接格式不对"); }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    fail("原文链接只允许 http/https");
+  }
+  return parsed.toString();
+}
+
 const articleShape = z.object({
   id: z.number(), title: z.string(), category: z.string(), tags: z.array(z.string()),
   summary: z.string(), body: z.string(), status: z.string(), sourceUrl: z.string(),
@@ -182,7 +659,8 @@ const mockRecord = z.object({
   score: z.number().nullable(), notes: z.string(),
 });
 const userShape = z.object({
-  id: z.number(), username: z.string(), role: z.string(),
+  id: z.number(), username: z.string(), email: z.string(),
+  emailVerified: z.boolean(), role: z.string(),
   nickname: z.string(), avatar: z.string(),
 });
 
@@ -240,6 +718,7 @@ export const Actions = {
   /* ---------- 博客与学习状态（公开读） ---------- */
   getBlog: defineAction({
     description: "读取博客文章摘要列表（含点赞/评论数）、知识点覆盖层、当前登录用户与收藏。",
+    privileged: [privileged.getInitialAdminPassword],
     request: z.object({ token: tokenField }),
     response: z.object({
       articles: z.array(articleSummaryShape),
@@ -252,7 +731,7 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await ensureAdmin(db);
+      await ensureAdmin(ctx, db);
       await ensureSeedArticles(db);
       await ensureLegacyImport(db);
       const user = await currentUser(db, args.token);
@@ -314,16 +793,16 @@ export const Actions = {
     response: z.object({ articles: z.array(articleSummaryShape) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      await publicRateLimit(ctx, db, "search_articles");
       const user = await currentUser(db, args.token);
-      // SQLite LIKE 无默认转义符：去掉 % 与反斜杠，_ 作通配符可接受（仍能命中原文）。
-      const pattern = `%${args.query.replace(/[%\\]/g, "")}%`;
+      // 参数化子串匹配：用户输入只作绑定参数，%/_ 也不会变成通配符。
       const rows = await db.select().from(schema.articles)
         .where(or(
-          like(schema.articles.title, pattern),
-          like(schema.articles.summary, pattern),
-          like(schema.articles.category, pattern),
-          like(schema.articles.tags, pattern),
-          like(schema.articles.body, pattern),
+          sql`instr(lower(${schema.articles.title}), lower(${args.query})) > 0`,
+          sql`instr(lower(${schema.articles.summary}), lower(${args.query})) > 0`,
+          sql`instr(lower(${schema.articles.category}), lower(${args.query})) > 0`,
+          sql`instr(lower(${schema.articles.tags}), lower(${args.query})) > 0`,
+          sql`instr(lower(${schema.articles.body}), lower(${args.query})) > 0`,
         ))
         .orderBy(desc(schema.articles.createdAt), desc(schema.articles.id))
         .limit(80);
@@ -334,14 +813,15 @@ export const Actions = {
   }),
 
   importLegacyArticles: defineAction({
-    description: "把旧笔记站 Ra Android Notes 的 148 篇文章全量导入博客（与现有文章按原文链接/标题去重，只导入一次）。",
-    request: z.object({}),
+    description: "管理员或站长自己的定时任务把旧笔记站 148 篇文章全量导入博客（去重，只导入一次）。",
+    request: z.object({ token: tokenField }),
     response: z.object({
       total: z.number(), published: z.number(), drafts: z.number(),
       imported: z.number(), skipped: z.number(),
     }),
-    async handler(ctx) {
+    async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      await requireMaintenanceAccess(ctx, db, args.token);
       await ensureSeedArticles(db);
       const { imported, skipped } = await ensureLegacyImport(db);
       const rows = await db.select({ status: schema.articles.status }).from(schema.articles);
@@ -382,17 +862,13 @@ export const Actions = {
         const rows = await db.select().from(schema.userProgress)
           .where(eq(schema.userProgress.userId, user.id));
         for (const row of rows) progress[row.key] = row.done === 1;
-      } else {
-        const rows = await db.select().from(schema.progress);
-        for (const row of rows) progress[row.key] = row.done === 1;
       }
-      // 模拟记录归属：普通用户只看自己的；管理员看自己的+早期站长记录；未登录只看早期站长记录。
+      // 模拟记录归属：普通用户只看自己的；管理员看自己的+早期站长记录；未登录不公开。
       const allRecords = await db.select().from(schema.mockRecords)
         .orderBy(desc(schema.mockRecords.date), desc(schema.mockRecords.id));
       const records = allRecords.filter((r) =>
-        user
-          ? r.userId === user.id || (user.role === "admin" && r.userId === null)
-          : r.userId === null);
+        !!user &&
+          (r.userId === user.id || (user.role === "admin" && r.userId === null)));
       const notes = user
         ? await db.select().from(schema.kpNotes)
             .where(eq(schema.kpNotes.userId, user.id))
@@ -437,30 +913,22 @@ export const Actions = {
   }),
 
   setProgress: defineAction({
-    description: "设置某个知识点或清单项的完成状态（登录用户存自己的进度）。",
+    description: "设置某个知识点或清单项的完成状态（登录用户存自己的进度，未登录不能改站长进度）。",
     request: z.object({
       key: z.string().min(1).max(80), done: z.boolean(), token: tokenField, today: todayField,
     }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const user = await currentUser(db, args.token);
-      if (user && args.done) await touchCheckin(db, user.id, args.today);
-      if (user) {
-        await db.insert(schema.userProgress)
-          .values({ userId: user.id, key: args.key, done: args.done ? 1 : 0, updatedAt: new Date() })
-          .onConflictDoUpdate({
-            target: [schema.userProgress.userId, schema.userProgress.key],
-            set: { done: args.done ? 1 : 0, updatedAt: new Date() },
-          });
-      } else {
-        await db.insert(schema.progress)
-          .values({ key: args.key, done: args.done ? 1 : 0, updatedAt: new Date() })
-          .onConflictDoUpdate({
-            target: schema.progress.key,
-            set: { done: args.done ? 1 : 0, updatedAt: new Date() },
-          });
-      }
+      const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "set_progress", user.id, 300, 3600 * 1000);
+      if (args.done) await touchCheckin(db, user.id, args.today);
+      await db.insert(schema.userProgress)
+        .values({ userId: user.id, key: args.key, done: args.done ? 1 : 0, updatedAt: new Date() })
+        .onConflictDoUpdate({
+          target: [schema.userProgress.userId, schema.userProgress.key],
+          set: { done: args.done ? 1 : 0, updatedAt: new Date() },
+        });
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -475,70 +943,215 @@ export const Actions = {
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const user = await currentUser(db, args.token);
-      if (user && args.done) await touchCheckin(db, user.id, args.today);
+      const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "set_progress_bulk", user.id, 60, 3600 * 1000);
+      if (args.done) await touchCheckin(db, user.id, args.today);
       const now = new Date();
       for (const key of args.keys) {
-        if (user) {
-          await db.insert(schema.userProgress)
-            .values({ userId: user.id, key, done: args.done ? 1 : 0, updatedAt: now })
-            .onConflictDoUpdate({
-              target: [schema.userProgress.userId, schema.userProgress.key],
-              set: { done: args.done ? 1 : 0, updatedAt: now },
-            });
-        } else {
-          await db.insert(schema.progress)
-            .values({ key, done: args.done ? 1 : 0, updatedAt: now })
-            .onConflictDoUpdate({
-              target: schema.progress.key, set: { done: args.done ? 1 : 0, updatedAt: now },
-            });
-        }
+        await db.insert(schema.userProgress)
+          .values({ userId: user.id, key, done: args.done ? 1 : 0, updatedAt: now })
+          .onConflictDoUpdate({
+            target: [schema.userProgress.userId, schema.userProgress.key],
+            set: { done: args.done ? 1 : 0, updatedAt: now },
+          });
       }
       ctx.invalidateQueries();
       return { ok: true };
     },
   }),
 
-  /* ---------- 注册 / 登录 / 账号 ---------- */
-  register: defineAction({
-    description: "注册普通用户账号并登录（用户名唯一，密码哈希存储）。",
-    request: z.object({
-      username: z.string().trim().min(2, "用户名至少 2 个字符").max(32)
-        .regex(/^[\w\u4e00-\u9fa5-]+$/, "用户名只能含字母、数字、下划线、连字符和中文"),
-      password: z.string().min(6, "密码至少 6 位").max(72),
+  /* ---------- 注册 / 登录 / 账号安全 ---------- */
+  getAuthConfig: defineAction({
+    description: "读取注册模式、发信通道是否已配置与无感知校验难度。",
+    privileged: [privileged.getMailConfigStatus],
+    request: z.object({}),
+    response: z.object({
+      mode: z.string(), registrationOpen: z.boolean(),
+      emailDeliveryConfigured: z.boolean(), powDifficulty: z.number(),
+      codeTtlSeconds: z.number(), resendCooldownSeconds: z.number(),
     }),
-    response: z.object({ token: z.string(), user: userShape }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      return authConfig(ctx, db);
+    },
+  }),
+
+  getPowChallenge: defineAction({
+    description: "签发一次性无感知工作量证明挑战（客户端后台计算，无图片/滑块）。",
+    request: z.object({
+      purpose: z.enum(["register", "login", "send_code", "reset"]),
+      deviceId: deviceIdField,
+    }),
+    response: z.object({
+      challengeId: z.string(), nonce: z.string(), difficulty: z.number(),
+      expiresAt: z.string(), minAgeMs: z.number(),
+    }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await ensureAdmin(db);
-      const [existing] = await db.select().from(schema.users)
-        .where(eq(schema.users.username, args.username));
-      if (existing) throw new Error("这个用户名已被注册，换一个试试");
+      return issuePowChallenge(ctx, db, args.purpose, args.deviceId);
+    },
+  }),
+
+  sendEmailCode: defineAction({
+    description: "发送邮箱验证码（注册或找回密码；限流、过期与尝试次数由服务端控制）。",
+    privileged: [privileged.getMailConfigStatus, privileged.sendMail],
+    request: z.object({
+      email: emailField,
+      purpose: z.enum(["register", "reset"]),
+      pow: powProofField,
+      ...antiBotFields,
+    }),
+    response: z.object({
+      ok: z.boolean(), mode: z.string(), registrationOpen: z.boolean(),
+      emailDeliveryConfigured: z.boolean(), powDifficulty: z.number(),
+      codeTtlSeconds: z.number(), resendCooldownSeconds: z.number(),
+      message: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await ensureAdmin(ctx, db);
+      return sendVerificationCode(ctx, db, args);
+    },
+  }),
+
+  register: defineAction({
+    description: "用邮箱和验证码注册普通用户并登录（用户名/昵称可选，密码强哈希存储）。",
+    privileged: [privileged.getInitialAdminPassword],
+    request: z.object({
+      email: emailField,
+      username: z.string().trim().max(32).optional(),
+      nickname: z.string().trim().max(24).optional(),
+      password: passwordField,
+      verificationCode: z.string().trim().max(12).optional(),
+      pow: powProofField,
+      ...antiBotFields,
+    }),
+    response: z.object({
+      token: z.string(), user: userShape,
+      recoveryCode: z.string(), message: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await ensureAdmin(ctx, db);
+      const settings = await securitySettings(ctx, db);
+      if (settings.mode === "closed") fail("站长已关闭新用户注册");
+      await verifyPow(db, "register", args);
+      const dimensions = authDimensions(ctx, args.email, args.deviceId);
+      await enforceRate(db, "register_attempt", dimensions, [
+        { dimension: "identifier", windowMs: 3600 * 1000, max: 5 },
+        { dimension: "device", windowMs: 3600 * 1000, max: 10 },
+        { dimension: "ip", windowMs: 3600 * 1000, max: 10 },
+        { dimension: "global", windowMs: 3600 * 1000, max: 100 },
+      ], "注册尝试太频繁，请稍后再试");
+      await recordRate(db, "register_attempt", dimensions, false);
+      await enforceRate(db, "register_success", dimensions, [
+        { dimension: "device", windowMs: 10 * 60 * 1000, max: 1 },
+        { dimension: "ip", windowMs: 10 * 60 * 1000, max: 3 },
+        { dimension: "global", windowMs: 24 * 3600 * 1000, max: 100 },
+      ], "注册太频繁，请稍后再试");
+      if (await findUserByEmail(db, args.email)) {
+        fail("这个邮箱已注册，请直接登录或找回密码");
+      }
+      const allUsers = await db.select().from(schema.users);
+      const taken = new Set(allUsers.map((u) => u.username.toLowerCase()));
+      let username = args.username?.trim() ?? "";
+      if (username) {
+        if (username.length < 2) fail("用户名至少 2 个字符");
+        if (!/^[\w\u4e00-\u9fa5-]+$/.test(username)) {
+          fail("用户名只能含字母、数字、下划线、连字符和中文");
+        }
+        if (username.toLowerCase() === "ruiao") fail("这个用户名已被保留");
+        if (taken.has(username.toLowerCase())) fail("这个用户名已被注册，换一个试试");
+      } else {
+        const base = (args.email.split("@")[0] ?? "user")
+          .toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "")
+          .slice(0, 24) || "user";
+        username = base.length >= 2 && base !== "ruiao" ? base : `${base}-user`;
+        let suffix = 1;
+        while (taken.has(username.toLowerCase())) {
+          suffix += 1;
+          username = `${base.slice(0, 24)}-${suffix}`;
+        }
+      }
+      const nickname = cleanNickname(args.nickname ?? "");
+      validatePasswordPolicy(args.password, [args.email, username]);
+      let emailVerifiedAt: Date | null = null;
+      if (settings.mode === "email") {
+        if (!args.verificationCode) fail("请输入邮箱验证码");
+        await verifyEmailCode(db, args.email, "register", args.verificationCode);
+        emailVerifiedAt = new Date();
+      }
       const [created] = await db.insert(schema.users).values({
-        username: args.username, passwordHash: await hashPassword(args.password), role: "user",
+        username,
+        email: args.email,
+        emailVerifiedAt,
+        nickname,
+        passwordHash: await hashPassword(args.password),
+        role: "user",
       }).returning();
-      if (!created) throw new Error("注册失败，请重试");
+      if (!created) fail("注册失败，请重试");
+      await recordRate(db, "register_success", dimensions, true);
       ctx.invalidateQueries();
-      return { token: await newSession(db, created.id), user: publicUser(created) };
+      return {
+        token: await newSession(db, created.id),
+        user: publicUser(created),
+        recoveryCode: "",
+        message: settings.mode === "email"
+          ? "注册成功，邮箱已验证。"
+          : "注册成功。站长当前临时开放注册，邮箱尚未验证。",
+      };
     },
   }),
 
   login: defineAction({
-    description: "用用户名和密码登录，返回服务端会话 token。",
+    description: "用邮箱或用户名和密码登录（无感知校验、失败锁定与限流）。",
+    privileged: [privileged.getInitialAdminPassword],
     request: z.object({
-      username: z.string().trim().min(1, "请输入用户名").max(32),
+      identifier: z.string().trim().min(1, "请输入邮箱或用户名").max(254).optional(),
+      username: z.string().trim().min(1).max(254).optional(),
       password: z.string().min(1, "请输入密码").max(72),
+      pow: powProofField,
+      ...antiBotFields,
     }),
     response: z.object({ token: z.string(), user: userShape }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await ensureAdmin(db);
-      const [user] = await db.select().from(schema.users)
-        .where(eq(schema.users.username, args.username));
-      if (!user || !(await verifyPassword(args.password, user.passwordHash))) {
-        throw new Error("用户名或密码不对");
+      await ensureAdmin(ctx, db);
+      const identifier = (args.identifier || args.username || "").trim();
+      if (!identifier) fail("请输入邮箱或用户名");
+      await verifyPow(db, "login", args);
+      const dimensions = authDimensions(ctx, identifier, args.deviceId);
+      await enforceRate(db, "login_failure", dimensions, [
+        { dimension: "identifier", windowMs: 15 * 60 * 1000, max: 10 },
+        { dimension: "device", windowMs: 15 * 60 * 1000, max: 30 },
+        { dimension: "ip", windowMs: 15 * 60 * 1000, max: 30 },
+      ], "登录尝试太频繁，请稍后再试");
+      const user = await findUserByIdentifier(db, identifier);
+      if (user?.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+        fail("登录失败次数过多，账号已临时锁定，请稍后再试");
       }
-      if (user.disabled === 1) throw new Error("这个账号已被管理员禁用");
+      const passwordOk = await verifyPassword(
+        args.password, user?.passwordHash ?? DUMMY_PASSWORD_HASH,
+      );
+      if (!user || !passwordOk) {
+        await recordRate(db, "login_failure", dimensions, false);
+        if (user) {
+          const failedLoginCount = user.failedLoginCount + 1;
+          const lockedUntil = failedLoginCount >= 5
+            ? new Date(Date.now() +
+                Math.min(60, 5 * 2 ** (failedLoginCount - 5)) * 60 * 1000)
+            : null;
+          await db.update(schema.users)
+            .set({ failedLoginCount, lockedUntil })
+            .where(eq(schema.users.id, user.id));
+        }
+        fail("邮箱/用户名或密码不对");
+      }
+      if (user.disabled === 1) fail("这个账号已被管理员禁用");
+      await db.update(schema.users)
+        .set({ failedLoginCount: 0, lockedUntil: null })
+        .where(eq(schema.users.id, user.id));
+      await recordRate(db, "login_success", dimensions, true);
       // 管理员首次登录：把既有本地打勾进度迁入管理员个人进度，不丢失。
       if (user.role === "admin") {
         const mine = await db.select().from(schema.userProgress)
@@ -554,6 +1167,48 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { token: await newSession(db, user.id), user: publicUser(user) };
+    },
+  }),
+
+  resetPassword: defineAction({
+    description: "用邮箱验证码重置密码；成功后全部旧会话失效。",
+    request: z.object({
+      email: emailField,
+      verificationCode: z.string().trim().min(1, "请输入验证码").max(12),
+      newPassword: passwordField,
+      pow: powProofField,
+      ...antiBotFields,
+    }),
+    response: z.object({
+      ok: z.boolean(), recoveryCode: z.string(), message: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await verifyPow(db, "reset", args);
+      const dimensions = authDimensions(ctx, args.email, args.deviceId);
+      await enforceRate(db, "reset_attempt", dimensions, [
+        { dimension: "identifier", windowMs: 3600 * 1000, max: 5 },
+        { dimension: "device", windowMs: 3600 * 1000, max: 10 },
+        { dimension: "ip", windowMs: 3600 * 1000, max: 10 },
+        { dimension: "global", windowMs: 3600 * 1000, max: 100 },
+      ], "重置尝试太频繁，请稍后再试");
+      await recordRate(db, "reset_attempt", dimensions, false);
+      validatePasswordPolicy(args.newPassword, [args.email]);
+      const user = await findUserByEmail(db, args.email);
+      await verifyEmailCode(db, args.email, "reset", args.verificationCode);
+      if (!user || user.disabled === 1) fail("验证码不对或已过期");
+      await db.update(schema.users).set({
+        passwordHash: await hashPassword(args.newPassword),
+        emailVerifiedAt: new Date(),
+        failedLoginCount: 0,
+        lockedUntil: null,
+      }).where(eq(schema.users.id, user.id));
+      await db.delete(schema.sessions).where(eq(schema.sessions.userId, user.id));
+      ctx.invalidateQueries();
+      return {
+        ok: true, recoveryCode: "",
+        message: "密码已重置，旧登录已全部失效，请用新密码登录。",
+      };
     },
   }),
 
@@ -577,18 +1232,22 @@ export const Actions = {
     request: z.object({
       token: tokenField,
       oldPassword: z.string().min(1, "请输入旧密码").max(72),
-      newPassword: z.string().min(6, "新密码至少 6 位").max(72),
+      newPassword: passwordField,
     }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "change_password", user.id, 5, 3600 * 1000);
       if (!(await verifyPassword(args.oldPassword, user.passwordHash))) {
-        throw new Error("旧密码不对");
+        fail("旧密码不对");
       }
-      await db.update(schema.users)
-        .set({ passwordHash: await hashPassword(args.newPassword) })
-        .where(eq(schema.users.id, user.id));
+      validatePasswordPolicy(args.newPassword, [user.email ?? "", user.username]);
+      await db.update(schema.users).set({
+        passwordHash: await hashPassword(args.newPassword),
+        failedLoginCount: 0,
+        lockedUntil: null,
+      }).where(eq(schema.users.id, user.id));
       const keep = args.token ? await tokenHash(args.token) : "";
       const all = await db.select().from(schema.sessions)
         .where(eq(schema.sessions.userId, user.id));
@@ -602,12 +1261,35 @@ export const Actions = {
     },
   }),
 
+  regenerateRecoveryCode: defineAction({
+    description: "主站使用邮箱找回密码，不生成本机恢复码。",
+    request: z.object({
+      token: tokenField,
+      password: z.string().min(1).max(72),
+    }),
+    response: z.object({
+      ok: z.boolean(), recoveryCode: z.string(), message: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await requireUser(db, args.token);
+      if (!(await verifyPassword(args.password, user.passwordHash))) {
+        fail("密码不对");
+      }
+      return {
+        ok: false, recoveryCode: "",
+        message: "主站请用邮箱验证码找回密码，不需要恢复码。",
+      };
+    },
+  }),
+
   listUsers: defineAction({
     description: "管理员查看全部注册用户。",
     request: z.object({ token: tokenField }),
     response: z.object({
       users: z.array(z.object({
-        id: z.number(), username: z.string(), role: z.string(),
+        id: z.number(), username: z.string(), email: z.string(),
+        emailVerified: z.boolean(), role: z.string(),
         nickname: z.string(), avatar: z.string(),
         disabled: z.boolean(), createdAt: z.string(),
       })),
@@ -618,7 +1300,8 @@ export const Actions = {
       const rows = await db.select().from(schema.users).orderBy(schema.users.id);
       return {
         users: rows.map((u) => ({
-          id: u.id, username: u.username, role: u.role,
+          id: u.id, username: u.username, email: u.email ?? "",
+          emailVerified: !!u.emailVerifiedAt, role: u.role,
           nickname: u.nickname, avatar: u.avatar,
           disabled: u.disabled === 1, createdAt: u.createdAt.toISOString(),
         })),
@@ -632,32 +1315,134 @@ export const Actions = {
       token: tokenField,
       userId: z.number().int().positive(),
       action: z.enum(["disable", "enable", "resetPassword"]),
-      newPassword: z.string().min(6, "新密码至少 6 位").max(72).optional(),
+      newPassword: passwordField.optional(),
     }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireAdmin(db, args.token);
+      const admin = await requireAdmin(db, args.token);
+      await sensitiveRateLimit(db, "admin_manage_user", admin.id, 30, 3600 * 1000);
       const [target] = await db.select().from(schema.users)
         .where(eq(schema.users.id, args.userId));
-      if (!target) throw new Error("用户不存在");
-      if (target.role === "admin") throw new Error("不能对管理员账号做这个操作");
+      if (!target) fail("用户不存在");
+      if (target.role === "admin") fail("不能对管理员账号做这个操作");
       if (args.action === "resetPassword") {
-        if (!args.newPassword) throw new Error("请填写要重置成的新密码");
-        await db.update(schema.users)
-          .set({ passwordHash: await hashPassword(args.newPassword) })
-          .where(eq(schema.users.id, target.id));
+        if (!args.newPassword) fail("请填写要重置成的新密码");
+        validatePasswordPolicy(args.newPassword, [target.email ?? "", target.username]);
+        await db.update(schema.users).set({
+          passwordHash: await hashPassword(args.newPassword),
+          failedLoginCount: 0,
+          lockedUntil: null,
+        }).where(eq(schema.users.id, target.id));
         await db.delete(schema.sessions).where(eq(schema.sessions.userId, target.id));
       } else {
-        await db.update(schema.users)
-          .set({ disabled: args.action === "disable" ? 1 : 0 })
-          .where(eq(schema.users.id, target.id));
+        await db.update(schema.users).set({
+          disabled: args.action === "disable" ? 1 : 0,
+          failedLoginCount: args.action === "enable" ? 0 : target.failedLoginCount,
+          lockedUntil: args.action === "enable" ? null : target.lockedUntil,
+        }).where(eq(schema.users.id, target.id));
         if (args.action === "disable") {
           await db.delete(schema.sessions).where(eq(schema.sessions.userId, target.id));
         }
       }
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  adminUpdateSecuritySettings: defineAction({
+    description: "管理员设置注册模式与无感知校验难度。",
+    privileged: [privileged.getMailConfigStatus],
+    request: z.object({
+      token: tokenField,
+      mode: z.enum(["email", "open", "closed"]),
+      powDifficulty: z.number().int().min(10).max(22),
+    }),
+    response: z.object({
+      mode: z.string(), registrationOpen: z.boolean(),
+      emailDeliveryConfigured: z.boolean(), powDifficulty: z.number(),
+      codeTtlSeconds: z.number(), resendCooldownSeconds: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await requireAdmin(db, args.token);
+      await sensitiveRateLimit(db, "admin_security_settings", admin.id, 20, 3600 * 1000);
+      await setMeta(db, "registration_mode", args.mode);
+      await setMeta(db, "pow_difficulty", String(args.powDifficulty));
+      ctx.invalidateQueries();
+      return authConfig(ctx, db);
+    },
+  }),
+
+  adminGetMailConfig: defineAction({
+    description: "管理员查看 SMTP 发信配置状态（不返回密码）。",
+    privileged: [privileged.getMailConfigStatus],
+    request: z.object({ token: tokenField }),
+    response: z.object({
+      configured: z.boolean(), source: z.string(), host: z.string(),
+      port: z.number(), secure: z.boolean(), username: z.string(),
+      hasPassword: z.boolean(), from: z.string(), fromName: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireAdmin(db, args.token);
+      return mailConfigStatus(ctx);
+    },
+  }),
+
+  adminSaveMailConfig: defineAction({
+    description: "管理员保存 SMTP 发信配置到站点私有文件（密码不进数据库）。",
+    privileged: [privileged.saveMailConfig],
+    request: z.object({
+      token: tokenField,
+      host: z.string().trim().min(1).max(255),
+      port: z.number().int().min(1).max(65535),
+      secure: z.boolean(),
+      username: z.string().trim().max(320),
+      password: z.string().max(500),
+      from: emailField,
+      fromName: z.string().trim().max(80),
+    }),
+    response: z.object({
+      configured: z.boolean(), source: z.string(), host: z.string(),
+      port: z.number(), secure: z.boolean(), username: z.string(),
+      hasPassword: z.boolean(), from: z.string(), fromName: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await requireAdmin(db, args.token);
+      await sensitiveRateLimit(db, "admin_mail_config", admin.id, 10, 3600 * 1000);
+      const { token: _token, ...config } = args;
+      try {
+        return await ctx.executePrivileged(privileged.saveMailConfig, {
+          spaceDir: ctx.spaceDir, ...config,
+        });
+      } catch (error) {
+        fail(error instanceof Error ? error.message : "发信配置保存失败");
+      }
+    },
+  }),
+
+  adminTestMailConfig: defineAction({
+    description: "管理员发送一封测试邮件，验证 SMTP 配置。",
+    privileged: [privileged.sendMail],
+    request: z.object({ token: tokenField, to: emailField }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await requireAdmin(db, args.token);
+      await sensitiveRateLimit(db, "admin_test_mail", admin.id, 5, 3600 * 1000);
+      try {
+        await deliverEmail(ctx, {
+          to: args.to,
+          subject: "RA 博客发信测试",
+          text: "这是一封测试邮件。收到说明博客的邮箱验证码发信通道已配置成功。",
+        });
+      } catch (error) {
+        console.error("test email failed", error instanceof Error ? error.name : "unknown");
+        fail("测试邮件发送失败，请检查 SMTP 主机、端口、加密方式与授权码。");
+      }
+      return { ok: true, message: "测试邮件已发送，请查收（也看一下垃圾箱）。" };
     },
   }),
 
@@ -668,6 +1453,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "toggle_favorite", user.id, 120, 3600 * 1000);
       const [existing] = await db.select().from(schema.favorites).where(and(
         eq(schema.favorites.userId, user.id), eq(schema.favorites.itemKey, args.itemKey)));
       if (existing) {
@@ -694,11 +1480,14 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "update_profile", user.id, 30, 3600 * 1000);
+      const nickname = cleanNickname(args.nickname);
+      if (!AVATAR_IDS.has(args.avatar)) fail("头像选项不对");
       await db.update(schema.users)
-        .set({ nickname: args.nickname, avatar: args.avatar })
+        .set({ nickname, avatar: args.avatar })
         .where(eq(schema.users.id, user.id));
       ctx.invalidateQueries();
-      return { user: { ...publicUser(user), nickname: args.nickname, avatar: args.avatar } };
+      return { user: { ...publicUser(user), nickname, avatar: args.avatar } };
     },
   }),
 
@@ -709,10 +1498,11 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "toggle_like", user.id, 120, 3600 * 1000);
       const [article] = await db.select().from(schema.articles)
         .where(eq(schema.articles.id, args.articleId));
       if (!article || (article.status !== "published" && user.role !== "admin")) {
-        throw new Error("文章不存在");
+        fail("文章不存在");
       }
       const [existing] = await db.select().from(schema.articleLikes).where(and(
         eq(schema.articleLikes.userId, user.id),
@@ -749,6 +1539,11 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await currentUser(db, args.token);
+      const [article] = await db.select().from(schema.articles)
+        .where(eq(schema.articles.id, args.articleId));
+      if (!article || (article.status !== "published" && user?.role !== "admin")) {
+        return { comments: [] };
+      }
       const rows = await db.select().from(schema.comments)
         .where(eq(schema.comments.articleId, args.articleId))
         .orderBy(asc(schema.comments.createdAt), asc(schema.comments.id));
@@ -783,15 +1578,18 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "add_comment", user.id, 20, 3600 * 1000);
       const [article] = await db.select().from(schema.articles)
         .where(eq(schema.articles.id, args.articleId));
       if (!article || (article.status !== "published" && user.role !== "admin")) {
-        throw new Error("文章不存在");
+        fail("文章不存在");
       }
+      const body = cleanUserText(args.body.trim(), 1000, "评论");
+      if (!body) fail("评论不能为空");
       const [created] = await db.insert(schema.comments).values({
-        articleId: args.articleId, userId: user.id, body: args.body,
+        articleId: args.articleId, userId: user.id, body,
       }).returning();
-      if (!created) throw new Error("评论失败，请重试");
+      if (!created) fail("评论失败，请重试");
       ctx.invalidateQueries();
       return { id: created.id };
     },
@@ -804,11 +1602,12 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "delete_comment", user.id, 60, 3600 * 1000);
       const [comment] = await db.select().from(schema.comments)
         .where(eq(schema.comments.id, args.id));
-      if (!comment) throw new Error("评论不存在");
+      if (!comment) fail("评论不存在");
       if (comment.userId !== user.id && user.role !== "admin") {
-        throw new Error("只能删除自己的评论");
+        fail("只能删除自己的评论");
       }
       await db.delete(schema.comments).where(eq(schema.comments.id, args.id));
       ctx.invalidateQueries();
@@ -829,16 +1628,18 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
-      if (!args.body.trim()) {
+      await sensitiveRateLimit(db, "save_note", user.id, 60, 3600 * 1000);
+      const body = cleanUserText(args.body, 5000, "笔记");
+      if (!body.trim()) {
         await db.delete(schema.kpNotes).where(and(
           eq(schema.kpNotes.userId, user.id), eq(schema.kpNotes.kpKey, args.kpKey)));
       } else {
         await db.insert(schema.kpNotes).values({
           userId: user.id, kpKey: args.kpKey, moduleId: args.moduleId,
-          body: args.body, updatedAt: new Date(),
+          body, updatedAt: new Date(),
         }).onConflictDoUpdate({
           target: [schema.kpNotes.userId, schema.kpNotes.kpKey],
-          set: { body: args.body, moduleId: args.moduleId, updatedAt: new Date() },
+          set: { body, moduleId: args.moduleId, updatedAt: new Date() },
         });
         await touchCheckin(db, user.id, args.today);
       }
@@ -859,6 +1660,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "mark_wrong", user.id, 180, 3600 * 1000);
       const [existing] = await db.select().from(schema.wrongBook).where(and(
         eq(schema.wrongBook.userId, user.id), eq(schema.wrongBook.kpKey, args.kpKey)));
       const wrongCount = (existing?.wrongCount ?? 0) + 1;
@@ -882,6 +1684,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "mark_mastered", user.id, 180, 3600 * 1000);
       await db.delete(schema.wrongBook).where(and(
         eq(schema.wrongBook.userId, user.id), eq(schema.wrongBook.kpKey, args.kpKey)));
       ctx.invalidateQueries();
@@ -905,8 +1708,10 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "record_reading", user.id, 300, 3600 * 1000);
       const values = {
-        userId: user.id, itemKey: args.itemKey, kind: args.kind, title: args.title,
+        userId: user.id, itemKey: args.itemKey, kind: args.kind,
+        title: cleanUserText(args.title, 500, "标题"),
         moduleId: args.moduleId ?? null, kpIndex: args.kpIndex ?? null,
         articleId: args.articleId ?? null, updatedAt: new Date(),
       };
@@ -930,9 +1735,10 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "check_in", user.id, 30, 3600 * 1000);
       const when = new Date(`${args.date}T12:00:00Z`).getTime();
       if (Number.isNaN(when) || Math.abs(when - Date.now()) > 2 * 24 * 3600 * 1000) {
-        throw new Error("只能打卡今天");
+        fail("只能打卡今天");
       }
       const [existing] = await db.select().from(schema.checkins).where(and(
         eq(schema.checkins.userId, user.id), eq(schema.checkins.date, args.date)));
@@ -962,23 +1768,28 @@ export const Actions = {
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireAdmin(db, args.token);
+      const admin = await requireAdmin(db, args.token);
+      await sensitiveRateLimit(db, "save_article", admin.id, 60, 3600 * 1000);
       const values = {
-        title: args.title, category: args.category, tags: JSON.stringify(args.tags),
-        summary: args.summary, body: args.body, status: args.status,
-        sourceUrl: args.sourceUrl, updatedAt: new Date(),
+        title: cleanUserText(args.title, 200, "标题"),
+        category: cleanUserText(args.category, 40, "分类"),
+        tags: JSON.stringify(args.tags.map((tag) => cleanUserText(tag, 30, "标签"))),
+        summary: cleanUserText(args.summary, 600, "摘要"),
+        body: cleanUserText(args.body, 300000, "正文"),
+        status: args.status,
+        sourceUrl: cleanSourceUrl(args.sourceUrl), updatedAt: new Date(),
       };
       if (args.id) {
         const [existing] = await db.select().from(schema.articles)
           .where(eq(schema.articles.id, args.id));
-        if (!existing) throw new Error("文章不存在");
+        if (!existing) fail("文章不存在");
         await db.update(schema.articles).set(values).where(eq(schema.articles.id, args.id));
         ctx.invalidateQueries();
         return { id: args.id };
       }
       const [created] = await db.insert(schema.articles)
         .values({ ...values, author: "芮傲" }).returning();
-      if (!created) throw new Error("保存失败，请重试");
+      if (!created) fail("保存失败，请重试");
       ctx.invalidateQueries();
       return { id: created.id };
     },
@@ -990,7 +1801,8 @@ export const Actions = {
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireAdmin(db, args.token);
+      const admin = await requireAdmin(db, args.token);
+      await sensitiveRateLimit(db, "delete_article", admin.id, 30, 3600 * 1000);
       await db.delete(schema.articles).where(eq(schema.articles.id, args.id));
       await db.delete(schema.articleLikes).where(eq(schema.articleLikes.articleId, args.id));
       await db.delete(schema.comments).where(eq(schema.comments.articleId, args.id));
@@ -1018,10 +1830,15 @@ export const Actions = {
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireAdmin(db, args.token);
+      const admin = await requireAdmin(db, args.token);
+      await sensitiveRateLimit(db, "save_kp", admin.id, 60, 3600 * 1000);
       const values = {
-        key: args.key, moduleId: args.moduleId, question: args.question, answer: args.answer,
-        detail: args.detail, keywords: args.keywords, extra: args.extra,
+        key: args.key, moduleId: args.moduleId,
+        question: cleanUserText(args.question, 500, "问题"),
+        answer: cleanUserText(args.answer, 8000, "答案"),
+        detail: cleanUserText(args.detail, 30000, "讲解"),
+        keywords: cleanUserText(args.keywords, 2000, "关键词"),
+        extra: cleanUserText(args.extra, 8000, "补充"),
         isReal: args.isReal ? 1 : 0, deleted: 0, isCustom: args.isCustom ? 1 : 0,
         updatedAt: new Date(),
       };
@@ -1030,10 +1847,10 @@ export const Actions = {
       });
       if (args.deep.trim()) {
         await db.insert(schema.deepCache)
-          .values({ key: args.key, kind: "text", content: args.deep, updatedAt: new Date() })
+          .values({ key: args.key, kind: "text", content: cleanUserText(args.deep, 60000, "详解"), updatedAt: new Date() })
           .onConflictDoUpdate({
             target: schema.deepCache.key,
-            set: { kind: "text", content: args.deep, updatedAt: new Date() },
+            set: { kind: "text", content: cleanUserText(args.deep, 60000, "详解"), updatedAt: new Date() },
           });
       }
       ctx.invalidateQueries();
@@ -1050,7 +1867,8 @@ export const Actions = {
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireAdmin(db, args.token);
+      const admin = await requireAdmin(db, args.token);
+      await sensitiveRateLimit(db, "delete_kp", admin.id, 30, 3600 * 1000);
       if (args.isCustom) {
         await db.delete(schema.kpOverrides).where(eq(schema.kpOverrides.key, args.key));
       } else {
@@ -1092,10 +1910,10 @@ export const Actions = {
           return { kind: "json", deep: deepSchema.parse(JSON.parse(cached.content)), text: "" };
         } catch { /* 缓存损坏则重新生成 */ }
       }
-      if (args.force && user?.role !== "admin") throw new Error("只有管理员能重新生成详解");
-      // 内置知识点内容由服务端按序号校验，未登录也可触发首次生成（生成后缓存）；
-      // 自定义知识点需登录，避免任意内容写入缓存。
-      if (!user && args.key.startsWith("custom-")) return { kind: "missing", deep: null, text: "" };
+      if (args.force && user?.role !== "admin") fail("只有管理员能重新生成详解");
+      // 已缓存详解公开读；未缓存时只有登录用户能触发生成，避免匿名刷模型额度。
+      if (!user) return { kind: "missing", deep: null, text: "" };
+      await sensitiveRateLimit(db, "generate_deep", user.id, 10, 3600 * 1000);
 
       // 内容来源：管理员覆盖层优先，其次内置知识点；自定义知识点用覆盖层内容。
       const [override] = await db.select().from(schema.kpOverrides)
@@ -1105,11 +1923,11 @@ export const Actions = {
         ({ question, answer, detail, keywords, extra } = override);
       } else if (args.index !== undefined) {
         const kp = (KNOWLEDGE[args.moduleId] ?? [])[args.index];
-        if (!kp) throw new Error("知识点不存在");
+        if (!kp) fail("知识点不存在");
         [question, answer, detail, keywords] = kp;
         extra = kp[4] ?? "";
       } else {
-        throw new Error("知识点不存在");
+        fail("知识点不存在");
       }
       const moduleTitle = MODULES.find((m) => m.id === args.moduleId)?.title ?? "";
       const deep = await ctx.inference.complete(
@@ -1128,11 +1946,15 @@ export const Actions = {
   }),
 
   pregenerateDeep: defineAction({
-    description: "批量预生成尚未缓存的知识点详解版（定时任务调用，幂等）。",
-    request: z.object({ limit: z.number().int().min(1).max(24).default(16) }),
+    description: "管理员或站长自己的定时任务批量预生成尚未缓存的知识点详解版（幂等）。",
+    request: z.object({
+      token: tokenField,
+      limit: z.number().int().min(1).max(24).default(16),
+    }),
     response: z.object({ generated: z.number(), remaining: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      await requireMaintenanceAccess(ctx, db, args.token);
       const cachedRows = await db.select().from(schema.deepCache);
       const cached = new Set(cachedRows.map((r) => r.key));
       const missing: { key: string; moduleId: number; index: number }[] = [];
@@ -1168,7 +1990,7 @@ export const Actions = {
 
   /* ---------- 模拟记录（登录用户记自己的；未登录为早期站长记录） ---------- */
   addMockRecord: defineAction({
-    description: "新增一条模拟面试记录（日期、场次类型、得分、复盘要点），登录后跟账号同步。",
+    description: "新增一条自己的模拟面试记录（日期、场次类型、得分、复盘要点），登录后跟账号同步。",
     request: z.object({
       token: tokenField,
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式应为 YYYY-MM-DD"),
@@ -1180,13 +2002,17 @@ export const Actions = {
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const user = await currentUser(db, args.token);
+      const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "add_mock_record", user.id, 30, 3600 * 1000);
       const [inserted] = await db.insert(schema.mockRecords).values({
-        userId: user?.id ?? null,
-        date: args.date, sessionType: args.sessionType, score: args.score, notes: args.notes,
+        userId: user.id,
+        date: args.date,
+        sessionType: cleanUserText(args.sessionType, 32, "场次类型"),
+        score: args.score,
+        notes: cleanUserText(args.notes, 2000, "复盘要点"),
       }).returning();
-      if (!inserted) throw new Error("保存失败，请重试");
-      if (user) await touchCheckin(db, user.id, args.today);
+      if (!inserted) fail("保存失败，请重试");
+      await touchCheckin(db, user.id, args.today);
       ctx.invalidateQueries();
       return { id: inserted.id };
     },
@@ -1198,14 +2024,14 @@ export const Actions = {
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const user = await currentUser(db, args.token);
+      const user = await requireUser(db, args.token);
+      await sensitiveRateLimit(db, "delete_mock_record", user.id, 30, 3600 * 1000);
       const [record] = await db.select().from(schema.mockRecords)
         .where(eq(schema.mockRecords.id, args.id));
-      if (!record) throw new Error("记录不存在");
-      const allowed = record.userId === null
-        ? !user || user.role === "admin"
-        : !!user && (record.userId === user.id || user.role === "admin");
-      if (!allowed) throw new Error("只能删除自己的模拟记录");
+      if (!record) fail("记录不存在");
+      const allowed = record.userId === user.id ||
+        (user.role === "admin" && record.userId === null);
+      if (!allowed) fail("只能删除自己的模拟记录");
       await db.delete(schema.mockRecords).where(eq(schema.mockRecords.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };

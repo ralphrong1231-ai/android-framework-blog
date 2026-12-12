@@ -24,14 +24,54 @@ export const mockRecords = sqliteTable("mock_records", {
 });
 
 // 博客用户：role=admin 最高权限，user 只能收藏/记自己的进度。
+// 新注册以邮箱为登录标识（唯一、小写存储）；旧账号可无邮箱，仍可用用户名登录。
 export const users = sqliteTable("users", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   username: text("username").notNull().unique(),
+  email: text("email").unique(),
+  emailVerifiedAt: integer("email_verified_at", { mode: "timestamp_ms" }),
   passwordHash: text("password_hash").notNull(), // PBKDF2-SHA256，格式 iterations:saltHex:hashHex
   nickname: text("nickname").notNull().default(""), // 个人中心可编辑，空则显示用户名
   avatar: text("avatar").notNull().default(""), // 头像预设 id，空则显示昵称首字
   role: text("role", { enum: ["admin", "user"] }).notNull().default("user"),
   disabled: integer("disabled").notNull().default(0),
+  failedLoginCount: integer("failed_login_count").notNull().default(0),
+  lockedUntil: integer("locked_until", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// 邮箱验证码：只存 PBKDF2 哈希，10 分钟过期，最多尝试 5 次，成功后立即消费。
+export const emailVerificationCodes = sqliteTable("email_verification_codes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  email: text("email").notNull(),
+  purpose: text("purpose", { enum: ["register", "reset"] }).notNull(),
+  codeHash: text("code_hash").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  consumedAt: integer("consumed_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// 无感知工作量证明挑战：服务端发随机 nonce，客户端算 SHA-256 前导零，单次使用。
+export const powChallenges = sqliteTable("pow_challenges", {
+  id: text("id").primaryKey(),
+  purpose: text("purpose", {
+    enum: ["register", "login", "send_code", "reset"],
+  }).notNull(),
+  nonce: text("nonce").notNull(),
+  difficulty: integer("difficulty").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  usedAt: integer("used_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// 限流事件：bucket_key 只存哈希（邮箱/IP/设备/用户维度），不保存原始 IP。
+export const authRateEvents = sqliteTable("auth_rate_events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  bucketKey: text("bucket_key").notNull(),
+  action: text("action").notNull(),
+  success: integer("success").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
