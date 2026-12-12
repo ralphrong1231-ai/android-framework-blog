@@ -834,6 +834,8 @@ export function App({ blog = false }: { blog?: boolean }) {
                 go({ kind: "projects" });
               }}
               articles={articles}
+              mirror={mirror}
+              token={token}
               onArticle={(id) => go({ kind: "article", id })}
             />
           ) : view.kind === "home" ? (
@@ -890,6 +892,7 @@ export function App({ blog = false }: { blog?: boolean }) {
             isAdmin ? (
               <ArticleEditor
                 article={view.id ? articles.find((a) => a.id === view.id) ?? null : null}
+                token={token}
                 saving={saveArticle.isPending}
                 error={editError}
                 onSave={(values) => saveArticle.mutate({ id: view.id ?? undefined, values })}
@@ -1588,16 +1591,16 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, user, history
           {latest.map((a) => (
             <button key={a.id} type="button"
               onClick={() => onNavigate({ kind: "article", id: a.id })}
-              className="panel spot reveal block p-5 text-left">
+              className="panel spot reveal block min-w-0 p-5 text-left">
               <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-subtle)]">
                 <span className="mono">{fmtDate(a.createdAt)}</span>
                 <span className="badge">{a.category}</span>
                 {a.status === "draft" && <span className="badge" style={{ color: "var(--danger)" }}>草稿</span>}
                 <span>芮傲</span>
               </span>
-              <span className="mt-2.5 block text-[16px] font-semibold leading-relaxed">{a.title}</span>
+              <span className="mt-2.5 block text-[16px] font-semibold leading-relaxed [overflow-wrap:anywhere]">{a.title}</span>
               {a.summary && (
-                <span className="mt-1.5 line-clamp-2 block text-sm leading-relaxed text-[var(--ink-subtle)]">
+                <span className="mt-1.5 line-clamp-2 block text-sm leading-relaxed text-[var(--ink-subtle)] [overflow-wrap:anywhere]">
                   {a.summary}
                 </span>
               )}
@@ -1636,7 +1639,7 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, user, history
             {categories.map(([name, count]) => (
               <button key={name} type="button"
                 onClick={() => onNavigate({ kind: "articles", filter: name })}
-                className="panel spot reveal flex items-center gap-3 p-4 text-left">
+                className="panel spot reveal flex min-w-0 items-center gap-3 p-4 text-left">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[15px] font-semibold">{name}</span>
                   <span className="mt-0.5 block text-[13px] text-[var(--ink-subtle)]">{count} 篇文章</span>
@@ -2465,7 +2468,7 @@ function SearchGroup({ title, count, children }: { title: string; count: number;
   );
 }
 
-function SearchResults({ query, progress, onKp, onModule, onQuestion, onProject, articles, onArticle }: {
+function SearchResults({ query, progress, onKp, onModule, onQuestion, onProject, articles, mirror, token, onArticle }: {
   query: string;
   progress: Progress;
   onKp: (m: number, i: number) => void;
@@ -2473,8 +2476,16 @@ function SearchResults({ query, progress, onKp, onModule, onQuestion, onProject,
   onQuestion: (q: Question) => void;
   onProject: (id: string) => void;
   articles: Article[];
+  mirror: boolean;
+  token: string;
   onArticle: (id: number) => void;
 }) {
+  // 文章正文在服务端全文搜索（列表只带摘要）；本地标题/标签命中先即时显示，服务端结果回来后合并去重。
+  const serverSearch = useQuery({
+    queryKey: ["searchArticles", query, token],
+    queryFn: () => api.searchArticles({ token: token || undefined, query }),
+    enabled: !mirror && query.length > 0,
+  });
   const q = query.toLowerCase();
   const kps = ALL_KP.filter((r) => r.kp.some((part) => part && part.toLowerCase().includes(q))).slice(0, 30);
   const mods = MODULES.filter(
@@ -2502,13 +2513,22 @@ function SearchResults({ query, progress, onKp, onModule, onQuestion, onProject,
       item.summary.toLowerCase().includes(q) ||
       item.tags.some((t) => t.toLowerCase().includes(q)),
   ).slice(0, 20);
-  const blogArticles = articles.filter(
+  const localArticles = articles.filter(
     (a) =>
       a.title.toLowerCase().includes(q) ||
       a.summary.toLowerCase().includes(q) ||
       a.category.toLowerCase().includes(q) ||
-      a.tags.some((t) => t.toLowerCase().includes(q)),
+      a.tags.some((t) => t.toLowerCase().includes(q)) ||
+      (a.body?.toLowerCase().includes(q) ?? false),
   );
+  const blogArticles = useMemo(() => {
+    const byId = new Map<number, Article>();
+    for (const a of serverSearch.data?.articles ?? []) byId.set(a.id, a);
+    for (const a of localArticles) if (!byId.has(a.id)) byId.set(a.id, a);
+    return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    // localArticles 每渲染新建，依赖其内容等价的 articles/query 即可
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverSearch.data, articles, query]);
   const empty = kps.length + mods.length + questions.length + projects.length + posts.length + blogArticles.length === 0;
 
   return (

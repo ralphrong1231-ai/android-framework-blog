@@ -7,7 +7,8 @@ import type { Actions } from "../../server/src/actions";
 const FIELDS = actionFields<typeof Actions>();
 import { MODULES } from "./data/modules";
 
-export type Article = ApiResponse<typeof api, "getBlog">["articles"][number];
+// 列表只带摘要；正文打开文章时按需拉（静态镜像的文章自带 body，故为可选）。
+export type Article = ApiResponse<typeof api, "getBlog">["articles"][number] & { body?: string };
 export type BlogUser = {
   id: number; username: string; role: string; nickname: string; avatar: string;
 };
@@ -264,9 +265,9 @@ export function ArticleRow({ article, likeCount = 0, commentCount = 0, onOpen }:
           </span>
         )}
       </span>
-      <span className="mt-1.5 block text-[17px] font-medium leading-relaxed">{article.title}</span>
+      <span className="mt-1.5 block text-[17px] font-medium leading-relaxed [overflow-wrap:anywhere]">{article.title}</span>
       {article.summary && (
-        <span className="mt-1 line-clamp-2 block text-sm leading-relaxed text-[var(--ink-subtle)]">
+        <span className="mt-1 line-clamp-2 block text-sm leading-relaxed text-[var(--ink-subtle)] [overflow-wrap:anywhere]">
           {article.summary}
         </span>
       )}
@@ -284,36 +285,44 @@ export function ArticlesPage({ articles, isAdmin, initialFilter, likeCounts, com
   onNew: () => void;
 }) {
   const [filter, setFilter] = useState(initialFilter || "全部");
-  const categories = useMemo(() => [...new Set(articles.map((a) => a.category))], [articles]);
+  const PAGE_SIZE = 15;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const categories = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of articles) map.set(a.category, (map.get(a.category) ?? 0) + 1);
+    return [...map.entries()].sort((a, b) => b[1] - a[1]);
+  }, [articles]);
   const list = articles.filter((a) =>
     filter === "全部" || a.category === filter || a.tags.includes(filter.replace(/^#/, "")));
+  const shown = list.slice(0, visibleCount);
+  const pickFilter = (c: string) => { setFilter(c); setVisibleCount(PAGE_SIZE); };
   return (
     <div className="fade-in">
       <BlogTitle eyebrow="RalpRong · 芮傲的博客" title="文章"
-        desc="芮傲的项目实战与故障复盘：先写现象，再写根因，最后写修复与验证。点开读全文；管理员登录后可直接在这里新增、编辑、删除。" />
+        desc={`共 ${articles.length} 篇：芮傲的项目实战与故障复盘，先写现象，再写根因，最后写修复与验证。点开读全文；管理员登录后可直接在这里新增、编辑、删除。`} />
       <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="按分类筛选文章">
-        {["全部", ...categories].map((c) => (
-          <button key={c} type="button" aria-pressed={filter === c} onClick={() => setFilter(c)}
+        {[["全部", articles.length] as const, ...categories].map(([c, count]) => (
+          <button key={c} type="button" aria-pressed={filter === c} onClick={() => pickFilter(c)}
             className="min-h-0 rounded-full px-3 py-1.5 text-sm font-medium"
             style={filter === c
               ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", border: "1px solid transparent", fontWeight: 650 }
               : { background: "var(--surface1)", color: "var(--ink-subtle)", border: "1px solid var(--hairline)" }}>
-            {c}
+            {c} <span className="mono text-xs opacity-70">{count}</span>
           </button>
         ))}
         {isAdmin && (
           <button type="button" onClick={onNew} className="btn-primary ml-auto">＋ 写新文章</button>
         )}
       </div>
-      {filter !== "全部" && !categories.includes(filter) && (
+      {filter !== "全部" && !categories.some(([name]) => name === filter) && (
         <p className="mb-2 text-sm text-[var(--ink-subtle)]">
-          标签筛选：{filter}
-          <button type="button" onClick={() => setFilter("全部")} className="ml-2 font-medium"
+          标签筛选：{filter}（{list.length} 篇）
+          <button type="button" onClick={() => pickFilter("全部")} className="ml-2 font-medium"
             style={{ color: "var(--accent-hover)" }}>清除</button>
         </p>
       )}
       <div>
-        {list.map((a) => (
+        {shown.map((a) => (
           <ArticleRow key={a.id} article={a}
             likeCount={likeCounts?.[String(a.id)] ?? 0}
             commentCount={commentCounts?.[String(a.id)] ?? 0}
@@ -325,6 +334,19 @@ export function ArticlesPage({ articles, isAdmin, initialFilter, likeCounts, com
           </p>
         )}
       </div>
+      {list.length > shown.length && (
+        <div className="mt-6 text-center">
+          <button type="button" onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
+            className="btn-secondary px-6 py-2.5">
+            加载更多（已显示 {shown.length} / {list.length} 篇）
+          </button>
+        </div>
+      )}
+      {list.length > PAGE_SIZE && list.length <= shown.length && (
+        <p className="mono mt-6 text-center text-xs text-[var(--ink-tertiary)]">
+          — 共 {list.length} 篇，已全部显示 —
+        </p>
+      )}
     </div>
   );
 }
@@ -346,6 +368,13 @@ export function ArticlePage({ article, isAdmin, favorited, onToggleFav, likeCoun
   onBack: () => void;
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // 正文按需拉取（列表只带摘要）；静态镜像文章自带 body 时直接用。
+  const full = useQuery({
+    queryKey: ["article", article.id, token],
+    queryFn: () => api.getArticle({ token: token || undefined, id: article.id }),
+    enabled: article.body === undefined,
+  });
+  const body = article.body ?? full.data?.article?.body;
   return (
     <article className="fade-in mx-auto max-w-[760px]">
       <button type="button" onClick={onBack}
@@ -389,7 +418,17 @@ export function ArticlePage({ article, isAdmin, favorited, onToggleFav, likeCoun
         )}
       </div>
       <div className="mt-8">
-        <Markdown text={article.body} />
+        {body !== undefined ? (
+          <Markdown text={body} />
+        ) : full.isError ? (
+          <p className="py-10 text-center text-sm text-[var(--ink-subtle)]">
+            正文加载失败。
+            <button type="button" onClick={() => full.refetch()} className="ml-2 font-medium"
+              style={{ color: "var(--accent-hover)" }}>重试</button>
+          </p>
+        ) : (
+          <p className="mono py-10 text-center text-sm text-[var(--ink-subtle)]">&gt; 加载正文…</p>
+        )}
       </div>
       <CommentsSection articleId={article.id} token={token} user={user} onLogin={onLogin} />
     </article>
@@ -503,7 +542,46 @@ export interface ArticleFormValues {
   body: string; status: "draft" | "published"; sourceUrl: string;
 }
 
-export function ArticleEditor({ article, saving, error, onSave, onCancel }: {
+export function ArticleEditor({ article, token, saving, error, onSave, onCancel }: {
+  article: Article | null;
+  token?: string;
+  saving: boolean;
+  error: string;
+  onSave: (values: ArticleFormValues) => void;
+  onCancel: () => void;
+}) {
+  // 编辑已有文章时先拉全文（列表只带摘要），拉到再进表单，避免空正文覆盖原文。
+  const full = useQuery({
+    queryKey: ["article", article?.id, token],
+    queryFn: () => api.getArticle({ token: token || undefined, id: article?.id ?? 0 }),
+    enabled: !!article && article.body === undefined,
+  });
+  if (article && article.body === undefined) {
+    if (full.isError || (full.data && !full.data.article)) {
+      return (
+        <div className="fade-in mx-auto max-w-[820px] py-16 text-center">
+          <p className="text-sm text-[var(--ink-subtle)]">正文加载失败，无法编辑。</p>
+          <button type="button" onClick={() => full.refetch()} className="btn-secondary mt-4 px-5">重试</button>
+          <button type="button" onClick={onCancel} className="btn-secondary ml-2 px-5">返回</button>
+        </div>
+      );
+    }
+    if (!full.data?.article) {
+      return <p className="mono py-20 text-center text-sm text-[var(--ink-subtle)]">&gt; 加载正文…</p>;
+    }
+    return (
+      <ArticleEditorForm key={article.id}
+        article={{ ...article, body: full.data.article.body }}
+        saving={saving} error={error} onSave={onSave} onCancel={onCancel} />
+    );
+  }
+  return (
+    <ArticleEditorForm key={article?.id ?? "new"} article={article}
+      saving={saving} error={error} onSave={onSave} onCancel={onCancel} />
+  );
+}
+
+function ArticleEditorForm({ article, saving, error, onSave, onCancel }: {
   article: Article | null;
   saving: boolean;
   error: string;
