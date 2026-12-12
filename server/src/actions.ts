@@ -1,9 +1,10 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, like, or } from "drizzle-orm";
 import * as schema from "./schema";
 import { KNOWLEDGE } from "../../client/src/data/knowledge";
 import { MODULES } from "../../client/src/data/modules";
 import { SEED_ARTICLES } from "../../shared/seedArticles";
+import { IMPORTED_ARTICLES } from "./importedArticles";
 
 /* ---------- 密码与会话（PBKDF2-SHA256 + 服务端 session） ---------- */
 const enc = new TextEncoder();
@@ -76,6 +77,53 @@ async function ensureSeedArticles(db: Db) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
+/* 旧笔记站 148 篇全量导入：按原文链接/标题与现有文章（含 6 篇种子）去重，
+   已存在的保留原行（点赞/评论/收藏不受影响）；旧站密码文章导入为草稿。
+   meta 标记保证只导入一次，管理员之后删掉的文章不会被重新导入。 */
+async function ensureLegacyImport(db: Db): Promise<{ imported: number; skipped: number }> {
+  const [flag] = await db.select().from(schema.meta)
+    .where(eq(schema.meta.key, "legacy_imported_v1"));
+  if (flag && flag.value !== "importing") return { imported: 0, skipped: IMPORTED_ARTICLES.length };
+  if (!flag) {
+    const claimed = await db.insert(schema.meta)
+      .values({ key: "legacy_imported_v1", value: "importing" })
+      .onConflictDoNothing().returning();
+    if (claimed.length > 0) {
+      const existing = await db.select({
+        title: schema.articles.title, sourceUrl: schema.articles.sourceUrl,
+      }).from(schema.articles);
+      const seenUrls = new Set(existing.map((r) => r.sourceUrl).filter(Boolean));
+      const seenTitles = new Set(existing.map((r) => r.title));
+      let imported = 0;
+      for (const a of IMPORTED_ARTICLES) {
+        if (seenUrls.has(a.sourceUrl) || seenTitles.has(a.title)) continue;
+        const created = new Date(`${a.date}T12:00:00`);
+        const updated = new Date(a.updatedAt);
+        await db.insert(schema.articles).values({
+          title: a.title, category: a.category, tags: JSON.stringify(a.tags),
+          summary: a.summary, body: a.body, status: a.status, sourceUrl: a.sourceUrl,
+          author: "芮傲",
+          createdAt: Number.isNaN(created.getTime()) ? new Date() : created,
+          updatedAt: Number.isNaN(updated.getTime()) ? created : updated,
+        });
+        seenUrls.add(a.sourceUrl);
+        seenTitles.add(a.title);
+        imported++;
+      }
+      await db.update(schema.meta).set({ value: "1" })
+        .where(eq(schema.meta.key, "legacy_imported_v1"));
+      return { imported, skipped: IMPORTED_ARTICLES.length - imported };
+    }
+  }
+  // 另一个请求正在导入：等它写完，避免读到不完整的文章列表。
+  for (let i = 0; i < 100; i++) {
+    const [current] = await db.select().from(schema.meta)
+      .where(eq(schema.meta.key, "legacy_imported_v1"));
+    if (current && current.value !== "importing") break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return { imported: 0, skipped: IMPORTED_ARTICLES.length };
+}
 async function currentUser(db: Db, token?: string): Promise<UserRow | null> {
   if (!token) return null;
   const [sess] = await db.select().from(schema.sessions)
@@ -122,6 +170,8 @@ const articleShape = z.object({
   summary: z.string(), body: z.string(), status: z.string(), sourceUrl: z.string(),
   author: z.string(), createdAt: z.string(), updatedAt: z.string(),
 });
+// 列表/搜索只回摘要不回正文：148 篇全文约 200 万字，不能每次打开博客全量下发。
+const articleSummaryShape = articleShape.omit({ body: true });
 const kpOverrideShape = z.object({
   key: z.string(), moduleId: z.number(), question: z.string(), answer: z.string(),
   detail: z.string(), keywords: z.string(), extra: z.string(),
@@ -145,6 +195,10 @@ function toArticle(r: typeof schema.articles.$inferSelect) {
     author: r.author === "Suzuki" ? "芮傲" : r.author, // 旧署名统一显示为芮傲
     createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
   };
+}
+function toArticleSummary(r: typeof schema.articles.$inferSelect) {
+  const { body: _body, ...rest } = toArticle(r);
+  return rest;
 }
 
 const deepSchema = z.object({
@@ -185,10 +239,10 @@ function deepPrompt(moduleTitle: string, question: string, answer: string,
 export const Actions = {
   /* ---------- 博客与学习状态（公开读） ---------- */
   getBlog: defineAction({
-    description: "读取博客文章（含点赞/评论数）、知识点覆盖层、当前登录用户与收藏。",
+    description: "读取博客文章摘要列表（含点赞/评论数）、知识点覆盖层、当前登录用户与收藏。",
     request: z.object({ token: tokenField }),
     response: z.object({
-      articles: z.array(articleShape),
+      articles: z.array(articleSummaryShape),
       kpOverrides: z.array(kpOverrideShape),
       user: userShape.nullable(),
       favorites: z.array(z.string()),
@@ -200,6 +254,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       await ensureAdmin(db);
       await ensureSeedArticles(db);
+      await ensureLegacyImport(db);
       const user = await currentUser(db, args.token);
       const rows = await db.select().from(schema.articles)
         .orderBy(desc(schema.articles.createdAt), desc(schema.articles.id));
@@ -217,7 +272,7 @@ export const Actions = {
         commentCounts[String(c.articleId)] = (commentCounts[String(c.articleId)] ?? 0) + 1;
       }
       return {
-        articles: visible.map(toArticle),
+        articles: visible.map(toArticleSummary),
         kpOverrides: overrides.map((o) => ({
           key: o.key, moduleId: o.moduleId, question: o.question, answer: o.answer,
           detail: o.detail, keywords: o.keywords, extra: o.extra,
@@ -230,6 +285,72 @@ export const Actions = {
         likedArticleIds: user
           ? likes.filter((l) => l.userId === user.id).map((l) => l.articleId)
           : [],
+      };
+    },
+  }),
+
+  getArticle: defineAction({
+    description: "按 id 读取一篇文章全文（草稿仅管理员可见）。",
+    request: z.object({ token: tokenField, id: z.number().int().positive() }),
+    response: z.object({ article: articleShape.nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await currentUser(db, args.token);
+      const [row] = await db.select().from(schema.articles)
+        .where(eq(schema.articles.id, args.id));
+      if (!row || (row.status !== "published" && user?.role !== "admin")) {
+        return { article: null };
+      }
+      return { article: toArticle(row) };
+    },
+  }),
+
+  searchArticles: defineAction({
+    description: "服务端全文搜索博客文章（标题/摘要/分类/标签/正文），返回摘要列表。",
+    request: z.object({
+      token: tokenField,
+      query: z.string().trim().min(1).max(80),
+    }),
+    response: z.object({ articles: z.array(articleSummaryShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await currentUser(db, args.token);
+      // SQLite LIKE 无默认转义符：去掉 % 与反斜杠，_ 作通配符可接受（仍能命中原文）。
+      const pattern = `%${args.query.replace(/[%\\]/g, "")}%`;
+      const rows = await db.select().from(schema.articles)
+        .where(or(
+          like(schema.articles.title, pattern),
+          like(schema.articles.summary, pattern),
+          like(schema.articles.category, pattern),
+          like(schema.articles.tags, pattern),
+          like(schema.articles.body, pattern),
+        ))
+        .orderBy(desc(schema.articles.createdAt), desc(schema.articles.id))
+        .limit(80);
+      const visible = user?.role === "admin"
+        ? rows : rows.filter((r) => r.status === "published");
+      return { articles: visible.map(toArticleSummary) };
+    },
+  }),
+
+  importLegacyArticles: defineAction({
+    description: "把旧笔记站 Ra Android Notes 的 148 篇文章全量导入博客（与现有文章按原文链接/标题去重，只导入一次）。",
+    request: z.object({}),
+    response: z.object({
+      total: z.number(), published: z.number(), drafts: z.number(),
+      imported: z.number(), skipped: z.number(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      await ensureSeedArticles(db);
+      const { imported, skipped } = await ensureLegacyImport(db);
+      const rows = await db.select({ status: schema.articles.status }).from(schema.articles);
+      ctx.invalidateQueries();
+      return {
+        total: rows.length,
+        published: rows.filter((r) => r.status === "published").length,
+        drafts: rows.filter((r) => r.status !== "published").length,
+        imported, skipped,
       };
     },
   }),
@@ -834,7 +955,7 @@ export const Actions = {
       category: z.string().trim().min(1).max(40).default("未分类"),
       tags: z.array(z.string().trim().min(1).max(30)).max(12).default([]),
       summary: z.string().max(600).default(""),
-      body: z.string().max(120000).default(""),
+      body: z.string().max(300000).default(""), // 导入的长文最长约 13.6 万字，管理员也要能编辑
       status: z.enum(["draft", "published"]).default("draft"),
       sourceUrl: z.string().max(500).default(""),
     }),
