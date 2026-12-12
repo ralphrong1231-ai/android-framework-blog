@@ -9,9 +9,11 @@ export const progress = sqliteTable("progress", {
     .$defaultFn(() => new Date()),
 });
 
-// 面试模拟记录。
+// 面试模拟记录。userId 为空的是早期站长记录（管理员可见/可管），
+// 登录用户新增的记录带 userId，只在自己的个人中心与模拟页出现。
 export const mockRecords = sqliteTable("mock_records", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id"),
   date: text("date").notNull(), // YYYY-MM-DD，用户填写的模拟日期
   sessionType: text("session_type").notNull(),
   score: integer("score"), // 0-100，可空
@@ -26,6 +28,8 @@ export const users = sqliteTable("users", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   username: text("username").notNull().unique(),
   passwordHash: text("password_hash").notNull(), // PBKDF2-SHA256，格式 iterations:saltHex:hashHex
+  nickname: text("nickname").notNull().default(""), // 个人中心可编辑，空则显示用户名
+  avatar: text("avatar").notNull().default(""), // 头像预设 id，空则显示昵称首字
   role: text("role", { enum: ["admin", "user"] }).notNull().default("user"),
   disabled: integer("disabled").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
@@ -88,6 +92,61 @@ export const userProgress = sqliteTable("user_progress", {
   key: text("key").notNull(),
   done: integer("done").notNull().default(0),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// 文章点赞（登录用户）。
+export const articleLikes = sqliteTable("article_likes", {
+  userId: integer("user_id").notNull(),
+  articleId: integer("article_id").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// 文章评论：本人可删自己的，管理员可删任意。
+export const comments = sqliteTable("comments", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  articleId: integer("article_id").notNull(),
+  userId: integer("user_id").notNull(),
+  body: text("body").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// 知识点私人笔记：仅本人可见，跟账号走。
+export const kpNotes = sqliteTable("kp_notes", {
+  userId: integer("user_id").notNull(),
+  kpKey: text("kp_key").notNull(), // 知识点 id（kp-<模块>-<序号> 或 custom-…）
+  moduleId: integer("module_id").notNull(),
+  body: text("body").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// 错题本：闪卡/抽题标记「没记住」自动入册，标记已掌握后删除。
+// kpKey 也可以是真题 id（抽题答错的真题同样入册）。
+export const wrongBook = sqliteTable("wrong_book", {
+  userId: integer("user_id").notNull(),
+  kpKey: text("kp_key").notNull(),
+  moduleId: integer("module_id").notNull(),
+  wrongCount: integer("wrong_count").notNull().default(1),
+  lastWrongAt: integer("last_wrong_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// 最近阅读：打开文章/知识点时记录，支撑首页「继续学习」与个人中心历史。
+export const readingHistory = sqliteTable("reading_history", {
+  userId: integer("user_id").notNull(),
+  itemKey: text("item_key").notNull(), // article-<id> 或知识点 id
+  kind: text("kind", { enum: ["article", "kp"] }).notNull(),
+  title: text("title").notNull().default(""),
+  moduleId: integer("module_id"),
+  kpIndex: integer("kp_index"),
+  articleId: integer("article_id"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// 学习打卡：date 为用户本地日期 YYYY-MM-DD，学习行为自动打卡，也可手动打卡。
+export const checkins = sqliteTable("checkins", {
+  userId: integer("user_id").notNull(),
+  date: text("date").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
 export const meta = sqliteTable("meta", {

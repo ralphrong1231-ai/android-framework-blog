@@ -1,5 +1,5 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
 import { KNOWLEDGE } from "../../client/src/data/knowledge";
 import { MODULES } from "../../client/src/data/modules";
@@ -103,7 +103,18 @@ async function newSession(db: Db, userId: number): Promise<string> {
   });
   return token;
 }
-const publicUser = (u: UserRow) => ({ id: u.id, username: u.username, role: u.role });
+const publicUser = (u: UserRow) => ({
+  id: u.id, username: u.username, role: u.role, nickname: u.nickname, avatar: u.avatar,
+});
+
+// 学习打卡：客户端传本地日期，只接受服务器时间 ±2 天内（跨时区容错），防补打卡刷天数。
+const todayField = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
+async function touchCheckin(db: Db, userId: number, today?: string) {
+  if (!today) return;
+  const when = new Date(`${today}T12:00:00Z`).getTime();
+  if (Number.isNaN(when) || Math.abs(when - Date.now()) > 2 * 24 * 3600 * 1000) return;
+  await db.insert(schema.checkins).values({ userId, date: today }).onConflictDoNothing();
+}
 
 const tokenField = z.string().max(128).optional();
 const articleShape = z.object({
@@ -120,7 +131,10 @@ const mockRecord = z.object({
   id: z.number(), date: z.string(), sessionType: z.string(),
   score: z.number().nullable(), notes: z.string(),
 });
-const userShape = z.object({ id: z.number(), username: z.string(), role: z.string() });
+const userShape = z.object({
+  id: z.number(), username: z.string(), role: z.string(),
+  nickname: z.string(), avatar: z.string(),
+});
 
 function toArticle(r: typeof schema.articles.$inferSelect) {
   let tags: string[] = [];
@@ -171,13 +185,16 @@ function deepPrompt(moduleTitle: string, question: string, answer: string,
 export const Actions = {
   /* ---------- 博客与学习状态（公开读） ---------- */
   getBlog: defineAction({
-    description: "读取博客文章、知识点覆盖层、当前登录用户与收藏。",
+    description: "读取博客文章（含点赞/评论数）、知识点覆盖层、当前登录用户与收藏。",
     request: z.object({ token: tokenField }),
     response: z.object({
       articles: z.array(articleShape),
       kpOverrides: z.array(kpOverrideShape),
       user: userShape.nullable(),
       favorites: z.array(z.string()),
+      likeCounts: z.record(z.string(), z.number()),
+      commentCounts: z.record(z.string(), z.number()),
+      likedArticleIds: z.array(z.number()),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -191,6 +208,14 @@ export const Actions = {
       const favs = user
         ? await db.select().from(schema.favorites).where(eq(schema.favorites.userId, user.id))
         : [];
+      const likes = await db.select().from(schema.articleLikes);
+      const likeCounts: Record<string, number> = {};
+      for (const l of likes) likeCounts[String(l.articleId)] = (likeCounts[String(l.articleId)] ?? 0) + 1;
+      const allComments = await db.select().from(schema.comments);
+      const commentCounts: Record<string, number> = {};
+      for (const c of allComments) {
+        commentCounts[String(c.articleId)] = (commentCounts[String(c.articleId)] ?? 0) + 1;
+      }
       return {
         articles: visible.map(toArticle),
         kpOverrides: overrides.map((o) => ({
@@ -200,16 +225,33 @@ export const Actions = {
         })),
         user: user ? publicUser(user) : null,
         favorites: favs.map((f) => f.itemKey),
+        likeCounts,
+        commentCounts,
+        likedArticleIds: user
+          ? likes.filter((l) => l.userId === user.id).map((l) => l.articleId)
+          : [],
       };
     },
   }),
 
   getState: defineAction({
-    description: "读取学习进度（登录用户读自己的，未登录读站长本地进度）和模拟面试记录。",
+    description: "读取学习进度、模拟面试记录，以及登录用户的笔记/错题本/阅读历史/打卡（跟账号云同步）。",
     request: z.object({ token: tokenField }),
     response: z.object({
       progress: z.record(z.string(), z.boolean()),
       mockRecords: z.array(mockRecord),
+      notes: z.array(z.object({
+        kpKey: z.string(), moduleId: z.number(), body: z.string(), updatedAt: z.string(),
+      })),
+      wrongBook: z.array(z.object({
+        kpKey: z.string(), moduleId: z.number(), wrongCount: z.number(), lastWrongAt: z.string(),
+      })),
+      history: z.array(z.object({
+        itemKey: z.string(), kind: z.string(), title: z.string(),
+        moduleId: z.number().nullable(), kpIndex: z.number().nullable(),
+        articleId: z.number().nullable(), updatedAt: z.string(),
+      })),
+      checkins: z.array(z.string()),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -223,24 +265,66 @@ export const Actions = {
         const rows = await db.select().from(schema.progress);
         for (const row of rows) progress[row.key] = row.done === 1;
       }
-      const records = await db.select().from(schema.mockRecords)
+      // 模拟记录归属：普通用户只看自己的；管理员看自己的+早期站长记录；未登录只看早期站长记录。
+      const allRecords = await db.select().from(schema.mockRecords)
         .orderBy(desc(schema.mockRecords.date), desc(schema.mockRecords.id));
+      const records = allRecords.filter((r) =>
+        user
+          ? r.userId === user.id || (user.role === "admin" && r.userId === null)
+          : r.userId === null);
+      const notes = user
+        ? await db.select().from(schema.kpNotes)
+            .where(eq(schema.kpNotes.userId, user.id))
+            .orderBy(desc(schema.kpNotes.updatedAt))
+        : [];
+      const wrong = user
+        ? await db.select().from(schema.wrongBook)
+            .where(eq(schema.wrongBook.userId, user.id))
+            .orderBy(desc(schema.wrongBook.lastWrongAt))
+        : [];
+      const history = user
+        ? await db.select().from(schema.readingHistory)
+            .where(eq(schema.readingHistory.userId, user.id))
+            .orderBy(desc(schema.readingHistory.updatedAt))
+        : [];
+      const checkinRows = user
+        ? await db.select().from(schema.checkins)
+            .where(eq(schema.checkins.userId, user.id))
+            .orderBy(asc(schema.checkins.date))
+        : [];
       return {
         progress,
         mockRecords: records.map((r) => ({
           id: r.id, date: r.date, sessionType: r.sessionType, score: r.score, notes: r.notes,
         })),
+        notes: notes.map((n) => ({
+          kpKey: n.kpKey, moduleId: n.moduleId, body: n.body,
+          updatedAt: n.updatedAt.toISOString(),
+        })),
+        wrongBook: wrong.map((w) => ({
+          kpKey: w.kpKey, moduleId: w.moduleId, wrongCount: w.wrongCount,
+          lastWrongAt: w.lastWrongAt.toISOString(),
+        })),
+        history: history.slice(0, 30).map((h) => ({
+          itemKey: h.itemKey, kind: h.kind, title: h.title,
+          moduleId: h.moduleId, kpIndex: h.kpIndex, articleId: h.articleId,
+          updatedAt: h.updatedAt.toISOString(),
+        })),
+        checkins: checkinRows.map((c) => c.date),
       };
     },
   }),
 
   setProgress: defineAction({
     description: "设置某个知识点或清单项的完成状态（登录用户存自己的进度）。",
-    request: z.object({ key: z.string().min(1).max(80), done: z.boolean(), token: tokenField }),
+    request: z.object({
+      key: z.string().min(1).max(80), done: z.boolean(), token: tokenField, today: todayField,
+    }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await currentUser(db, args.token);
+      if (user && args.done) await touchCheckin(db, user.id, args.today);
       if (user) {
         await db.insert(schema.userProgress)
           .values({ userId: user.id, key: args.key, done: args.done ? 1 : 0, updatedAt: new Date() })
@@ -265,12 +349,13 @@ export const Actions = {
     description: "批量设置多个知识点的完成状态（整模块打勾/取消）。",
     request: z.object({
       keys: z.array(z.string().min(1).max(80)).min(1).max(80),
-      done: z.boolean(), token: tokenField,
+      done: z.boolean(), token: tokenField, today: todayField,
     }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await currentUser(db, args.token);
+      if (user && args.done) await touchCheckin(db, user.id, args.today);
       const now = new Date();
       for (const key of args.keys) {
         if (user) {
@@ -402,6 +487,7 @@ export const Actions = {
     response: z.object({
       users: z.array(z.object({
         id: z.number(), username: z.string(), role: z.string(),
+        nickname: z.string(), avatar: z.string(),
         disabled: z.boolean(), createdAt: z.string(),
       })),
     }),
@@ -412,6 +498,7 @@ export const Actions = {
       return {
         users: rows.map((u) => ({
           id: u.id, username: u.username, role: u.role,
+          nickname: u.nickname, avatar: u.avatar,
           disabled: u.disabled === 1, createdAt: u.createdAt.toISOString(),
         })),
       };
@@ -474,6 +561,269 @@ export const Actions = {
     },
   }),
 
+  /* ---------- 个人中心：资料 / 点赞评论 / 笔记 / 错题本 / 历史 / 打卡 ---------- */
+  updateProfile: defineAction({
+    description: "修改自己的昵称和头像（个人中心）。",
+    request: z.object({
+      token: tokenField,
+      nickname: z.string().trim().max(24, "昵称最多 24 个字符"),
+      avatar: z.string().trim().max(32),
+    }),
+    response: z.object({ user: userShape }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await requireUser(db, args.token);
+      await db.update(schema.users)
+        .set({ nickname: args.nickname, avatar: args.avatar })
+        .where(eq(schema.users.id, user.id));
+      ctx.invalidateQueries();
+      return { user: { ...publicUser(user), nickname: args.nickname, avatar: args.avatar } };
+    },
+  }),
+
+  toggleLike: defineAction({
+    description: "给文章点赞或取消点赞（登录用户）。",
+    request: z.object({ token: tokenField, articleId: z.number().int().positive() }),
+    response: z.object({ liked: z.boolean(), likeCount: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await requireUser(db, args.token);
+      const [article] = await db.select().from(schema.articles)
+        .where(eq(schema.articles.id, args.articleId));
+      if (!article || (article.status !== "published" && user.role !== "admin")) {
+        throw new Error("文章不存在");
+      }
+      const [existing] = await db.select().from(schema.articleLikes).where(and(
+        eq(schema.articleLikes.userId, user.id),
+        eq(schema.articleLikes.articleId, args.articleId)));
+      let liked: boolean;
+      if (existing) {
+        await db.delete(schema.articleLikes).where(and(
+          eq(schema.articleLikes.userId, user.id),
+          eq(schema.articleLikes.articleId, args.articleId)));
+        liked = false;
+      } else {
+        await db.insert(schema.articleLikes)
+          .values({ userId: user.id, articleId: args.articleId }).onConflictDoNothing();
+        liked = true;
+      }
+      const rows = await db.select().from(schema.articleLikes)
+        .where(eq(schema.articleLikes.articleId, args.articleId));
+      ctx.invalidateQueries();
+      return { liked, likeCount: rows.length };
+    },
+  }),
+
+  getComments: defineAction({
+    description: "读取一篇文章的评论列表（公开读）。",
+    request: z.object({ token: tokenField, articleId: z.number().int().positive() }),
+    response: z.object({
+      comments: z.array(z.object({
+        id: z.number(), body: z.string(), createdAt: z.string(), mine: z.boolean(),
+        author: z.object({
+          username: z.string(), nickname: z.string(), avatar: z.string(), role: z.string(),
+        }),
+      })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await currentUser(db, args.token);
+      const rows = await db.select().from(schema.comments)
+        .where(eq(schema.comments.articleId, args.articleId))
+        .orderBy(asc(schema.comments.createdAt), asc(schema.comments.id));
+      const authors = await db.select().from(schema.users);
+      const byId = new Map(authors.map((u) => [u.id, u]));
+      return {
+        comments: rows.map((c) => {
+          const a = byId.get(c.userId);
+          return {
+            id: c.id, body: c.body, createdAt: c.createdAt.toISOString(),
+            mine: !!user && c.userId === user.id,
+            author: {
+              username: a?.username ?? "已注销用户",
+              nickname: a?.nickname ?? "",
+              avatar: a?.avatar ?? "",
+              role: a?.role ?? "user",
+            },
+          };
+        }),
+      };
+    },
+  }),
+
+  addComment: defineAction({
+    description: "给文章发表评论（登录用户）。",
+    request: z.object({
+      token: tokenField,
+      articleId: z.number().int().positive(),
+      body: z.string().trim().min(1, "评论不能为空").max(1000, "评论最多 1000 字"),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await requireUser(db, args.token);
+      const [article] = await db.select().from(schema.articles)
+        .where(eq(schema.articles.id, args.articleId));
+      if (!article || (article.status !== "published" && user.role !== "admin")) {
+        throw new Error("文章不存在");
+      }
+      const [created] = await db.insert(schema.comments).values({
+        articleId: args.articleId, userId: user.id, body: args.body,
+      }).returning();
+      if (!created) throw new Error("评论失败，请重试");
+      ctx.invalidateQueries();
+      return { id: created.id };
+    },
+  }),
+
+  deleteComment: defineAction({
+    description: "删除评论（本人删自己的，管理员可删任意）。",
+    request: z.object({ token: tokenField, id: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await requireUser(db, args.token);
+      const [comment] = await db.select().from(schema.comments)
+        .where(eq(schema.comments.id, args.id));
+      if (!comment) throw new Error("评论不存在");
+      if (comment.userId !== user.id && user.role !== "admin") {
+        throw new Error("只能删除自己的评论");
+      }
+      await db.delete(schema.comments).where(eq(schema.comments.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  saveNote: defineAction({
+    description: "保存知识点私人笔记（仅自己可见；内容清空则删除笔记）。",
+    request: z.object({
+      token: tokenField,
+      kpKey: z.string().min(1).max(80),
+      moduleId: z.number().int().min(1).max(28),
+      body: z.string().max(5000, "笔记最多 5000 字"),
+      today: todayField,
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await requireUser(db, args.token);
+      if (!args.body.trim()) {
+        await db.delete(schema.kpNotes).where(and(
+          eq(schema.kpNotes.userId, user.id), eq(schema.kpNotes.kpKey, args.kpKey)));
+      } else {
+        await db.insert(schema.kpNotes).values({
+          userId: user.id, kpKey: args.kpKey, moduleId: args.moduleId,
+          body: args.body, updatedAt: new Date(),
+        }).onConflictDoUpdate({
+          target: [schema.kpNotes.userId, schema.kpNotes.kpKey],
+          set: { body: args.body, moduleId: args.moduleId, updatedAt: new Date() },
+        });
+        await touchCheckin(db, user.id, args.today);
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  markWrong: defineAction({
+    description: "把知识点/真题加入错题本（闪卡或抽题标记没记住时调用，重复标记累加次数）。",
+    request: z.object({
+      token: tokenField,
+      kpKey: z.string().min(1).max(80),
+      moduleId: z.number().int().min(1).max(28),
+      today: todayField,
+    }),
+    response: z.object({ ok: z.boolean(), wrongCount: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await requireUser(db, args.token);
+      const [existing] = await db.select().from(schema.wrongBook).where(and(
+        eq(schema.wrongBook.userId, user.id), eq(schema.wrongBook.kpKey, args.kpKey)));
+      const wrongCount = (existing?.wrongCount ?? 0) + 1;
+      await db.insert(schema.wrongBook).values({
+        userId: user.id, kpKey: args.kpKey, moduleId: args.moduleId,
+        wrongCount, lastWrongAt: new Date(),
+      }).onConflictDoUpdate({
+        target: [schema.wrongBook.userId, schema.wrongBook.kpKey],
+        set: { wrongCount, moduleId: args.moduleId, lastWrongAt: new Date() },
+      });
+      await touchCheckin(db, user.id, args.today);
+      ctx.invalidateQueries();
+      return { ok: true, wrongCount };
+    },
+  }),
+
+  markMastered: defineAction({
+    description: "标记已掌握，把知识点/真题移出错题本。",
+    request: z.object({ token: tokenField, kpKey: z.string().min(1).max(80) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await requireUser(db, args.token);
+      await db.delete(schema.wrongBook).where(and(
+        eq(schema.wrongBook.userId, user.id), eq(schema.wrongBook.kpKey, args.kpKey)));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  recordReading: defineAction({
+    description: "记录最近阅读的文章/知识点（支撑继续学习），并自动打卡。",
+    request: z.object({
+      token: tokenField,
+      itemKey: z.string().min(1).max(80),
+      kind: z.enum(["article", "kp"]),
+      title: z.string().max(500).default(""),
+      moduleId: z.number().int().min(1).max(28).optional(),
+      kpIndex: z.number().int().min(0).max(200).optional(),
+      articleId: z.number().int().positive().optional(),
+      today: todayField,
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await requireUser(db, args.token);
+      const values = {
+        userId: user.id, itemKey: args.itemKey, kind: args.kind, title: args.title,
+        moduleId: args.moduleId ?? null, kpIndex: args.kpIndex ?? null,
+        articleId: args.articleId ?? null, updatedAt: new Date(),
+      };
+      await db.insert(schema.readingHistory).values(values).onConflictDoUpdate({
+        target: [schema.readingHistory.userId, schema.readingHistory.itemKey],
+        set: values,
+      });
+      await touchCheckin(db, user.id, args.today);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  checkIn: defineAction({
+    description: "手动学习打卡（只能打今天，日期为用户本地日期）。",
+    request: z.object({
+      token: tokenField,
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式应为 YYYY-MM-DD"),
+    }),
+    response: z.object({ ok: z.boolean(), already: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await requireUser(db, args.token);
+      const when = new Date(`${args.date}T12:00:00Z`).getTime();
+      if (Number.isNaN(when) || Math.abs(when - Date.now()) > 2 * 24 * 3600 * 1000) {
+        throw new Error("只能打卡今天");
+      }
+      const [existing] = await db.select().from(schema.checkins).where(and(
+        eq(schema.checkins.userId, user.id), eq(schema.checkins.date, args.date)));
+      if (!existing) {
+        await db.insert(schema.checkins)
+          .values({ userId: user.id, date: args.date }).onConflictDoNothing();
+      }
+      ctx.invalidateQueries();
+      return { ok: true, already: !!existing };
+    },
+  }),
+
   /* ---------- 文章 CRUD（管理员） ---------- */
   saveArticle: defineAction({
     description: "管理员新增或编辑博客文章（Markdown、分类、标签、草稿/发布）。",
@@ -521,6 +871,8 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       await requireAdmin(db, args.token);
       await db.delete(schema.articles).where(eq(schema.articles.id, args.id));
+      await db.delete(schema.articleLikes).where(eq(schema.articleLikes.articleId, args.id));
+      await db.delete(schema.comments).where(eq(schema.comments.articleId, args.id));
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -693,38 +1045,46 @@ export const Actions = {
     },
   }),
 
-  /* ---------- 模拟记录（站长/管理员） ---------- */
+  /* ---------- 模拟记录（登录用户记自己的；未登录为早期站长记录） ---------- */
   addMockRecord: defineAction({
-    description: "新增一条模拟面试记录（日期、场次类型、得分、复盘要点）。",
+    description: "新增一条模拟面试记录（日期、场次类型、得分、复盘要点），登录后跟账号同步。",
     request: z.object({
       token: tokenField,
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式应为 YYYY-MM-DD"),
       sessionType: z.string().trim().min(1, "请选择场次类型").max(32),
       score: z.number().int().min(0).max(100).nullable(),
       notes: z.string().max(2000).default(""),
+      today: todayField,
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await currentUser(db, args.token);
-      if (user && user.role !== "admin") throw new Error("模拟记录只有站长能添加");
       const [inserted] = await db.insert(schema.mockRecords).values({
+        userId: user?.id ?? null,
         date: args.date, sessionType: args.sessionType, score: args.score, notes: args.notes,
       }).returning();
       if (!inserted) throw new Error("保存失败，请重试");
+      if (user) await touchCheckin(db, user.id, args.today);
       ctx.invalidateQueries();
       return { id: inserted.id };
     },
   }),
 
   deleteMockRecord: defineAction({
-    description: "删除一条模拟面试记录。",
+    description: "删除一条模拟面试记录（自己的，或管理员删早期站长记录）。",
     request: z.object({ token: tokenField, id: z.number().int().positive() }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await currentUser(db, args.token);
-      if (user && user.role !== "admin") throw new Error("模拟记录只有站长能删除");
+      const [record] = await db.select().from(schema.mockRecords)
+        .where(eq(schema.mockRecords.id, args.id));
+      if (!record) throw new Error("记录不存在");
+      const allowed = record.userId === null
+        ? !user || user.role === "admin"
+        : !!user && (record.userId === user.id || user.role === "admin");
+      if (!allowed) throw new Error("只能删除自己的模拟记录");
       await db.delete(schema.mockRecords).where(eq(schema.mockRecords.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
