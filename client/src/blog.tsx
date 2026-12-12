@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -286,7 +286,10 @@ export function ArticlesPage({ articles, isAdmin, initialFilter, likeCounts, com
 }) {
   const [filter, setFilter] = useState(initialFilter || "全部");
   const PAGE_SIZE = 15;
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [page, setPage] = useState(1);
+  const [jump, setJump] = useState("");
+  const [jumpError, setJumpError] = useState("");
+  const listTopRef = useRef<HTMLDivElement>(null);
   const categories = useMemo(() => {
     const map = new Map<string, number>();
     for (const a of articles) map.set(a.category, (map.get(a.category) ?? 0) + 1);
@@ -294,8 +297,43 @@ export function ArticlesPage({ articles, isAdmin, initialFilter, likeCounts, com
   }, [articles]);
   const list = articles.filter((a) =>
     filter === "全部" || a.category === filter || a.tags.includes(filter.replace(/^#/, "")));
-  const shown = list.slice(0, visibleCount);
-  const pickFilter = (c: string) => { setFilter(c); setVisibleCount(PAGE_SIZE); };
+  const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const shown = list.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const pickFilter = (c: string) => { setFilter(c); setPage(1); setJump(""); setJumpError(""); };
+  const goPage = (n: number) => {
+    const target = Math.min(Math.max(1, n), totalPages);
+    setPage(target);
+    setJumpError("");
+    requestAnimationFrame(() => {
+      listTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+  const submitJump = (e: FormEvent) => {
+    e.preventDefault();
+    const n = Number(jump.trim());
+    if (!jump.trim() || !Number.isInteger(n) || n < 1 || n > totalPages) {
+      setJumpError(`请输入 1 到 ${totalPages} 之间的页码`);
+      return;
+    }
+    setJump("");
+    goPage(n);
+  };
+  // 页码序列：总数多时折叠为 1 … 当前±1 … 末页
+  const pageItems: (number | "…")[] = (() => {
+    if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
+    const nums = [...new Set([1, totalPages, safePage - 1, safePage, safePage + 1])]
+      .filter((n) => n >= 1 && n <= totalPages)
+      .sort((a, b) => a - b);
+    const out: (number | "…")[] = [];
+    let prev = 0;
+    for (const n of nums) {
+      if (prev && n - prev > 1) out.push("…");
+      out.push(n);
+      prev = n;
+    }
+    return out;
+  })();
   return (
     <div className="fade-in">
       <BlogTitle eyebrow="RalpRong · 芮傲的博客" title="文章"
@@ -321,7 +359,7 @@ export function ArticlesPage({ articles, isAdmin, initialFilter, likeCounts, com
             style={{ color: "var(--accent-hover)" }}>清除</button>
         </p>
       )}
-      <div>
+      <div ref={listTopRef} style={{ scrollMarginTop: 84 }}>
         {shown.map((a) => (
           <ArticleRow key={a.id} article={a}
             likeCount={likeCounts?.[String(a.id)] ?? 0}
@@ -334,18 +372,62 @@ export function ArticlesPage({ articles, isAdmin, initialFilter, likeCounts, com
           </p>
         )}
       </div>
-      {list.length > shown.length && (
-        <div className="mt-6 text-center">
-          <button type="button" onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
-            className="btn-secondary px-6 py-2.5">
-            加载更多（已显示 {shown.length} / {list.length} 篇）
-          </button>
-        </div>
-      )}
-      {list.length > PAGE_SIZE && list.length <= shown.length && (
-        <p className="mono mt-6 text-center text-xs text-[var(--ink-tertiary)]">
-          — 共 {list.length} 篇，已全部显示 —
-        </p>
+      {list.length > 0 && (
+        <nav aria-label="文章列表分页" className="mt-8">
+          <p className="mono mb-3 text-center text-xs text-[var(--ink-tertiary)]">
+            共 {list.length} 篇 · 第 {safePage} / {totalPages} 页
+          </p>
+          {totalPages > 1 && (
+            <>
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <button type="button" disabled={safePage <= 1} onClick={() => goPage(safePage - 1)}
+                  aria-label="上一页"
+                  className="btn-secondary min-h-0 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40">
+                  ‹ 上一页
+                </button>
+                {pageItems.map((item, i) =>
+                  item === "…" ? (
+                    <span key={`gap-${i}`} aria-hidden="true"
+                      className="mono px-1 text-sm text-[var(--ink-tertiary)]">…</span>
+                  ) : (
+                    <button key={item} type="button" onClick={() => goPage(item)}
+                      aria-label={`第 ${item} 页`} aria-current={item === safePage ? "page" : undefined}
+                      className="min-h-0 min-w-10 rounded-[10px] px-2 py-2 text-sm"
+                      style={item === safePage
+                        ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", border: "1px solid transparent", fontWeight: 700, boxShadow: "0 0 16px -6px var(--glow-cyan)" }
+                        : { background: "var(--surface1)", color: "var(--ink-muted)", border: "1px solid var(--hairline)", fontWeight: 550 }}>
+                      {item}
+                    </button>
+                  ),
+                )}
+                <button type="button" disabled={safePage >= totalPages} onClick={() => goPage(safePage + 1)}
+                  aria-label="下一页"
+                  className="btn-secondary min-h-0 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40">
+                  下一页 ›
+                </button>
+              </div>
+              <form onSubmit={submitJump}
+                className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <label htmlFor="article-page-jump" className="text-sm text-[var(--ink-subtle)]">
+                  跳转到第
+                </label>
+                <input id="article-page-jump" value={jump} inputMode="numeric"
+                  onChange={(e) => { setJump(e.target.value); setJumpError(""); }}
+                  className="input mono min-h-0 w-20 px-3 py-2 text-center text-sm"
+                  placeholder={`1-${totalPages}`} aria-invalid={jumpError ? true : undefined}
+                  aria-describedby={jumpError ? "article-page-jump-error" : undefined} />
+                <span className="text-sm text-[var(--ink-subtle)]">页</span>
+                <button type="submit" className="btn-primary min-h-0 px-4 py-2 text-sm">跳转</button>
+              </form>
+              {jumpError && (
+                <p id="article-page-jump-error" role="alert"
+                  className="mt-2 text-center text-sm" style={{ color: "var(--danger)" }}>
+                  {jumpError}
+                </p>
+              )}
+            </>
+          )}
+        </nav>
       )}
     </div>
   );
