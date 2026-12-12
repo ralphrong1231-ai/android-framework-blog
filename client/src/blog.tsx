@@ -1115,8 +1115,8 @@ export function AccountPage({ onAuthed, mirror }: {
   });
   const config = authConfig.data;
   const loginPow = usePowChallenge("login", tab === "login");
-  const registerPow = usePowChallenge("register", tab === "register");
-  const sendPow = usePowChallenge("send_code", tab === "register" || tab === "reset");
+  const registerPow = usePowChallenge("register", tab === "register" && !mirror);
+  const sendPow = usePowChallenge("send_code", !mirror && (tab === "register" || tab === "reset"));
   const resetPow = usePowChallenge("reset", tab === "reset");
 
   useEffect(() => {
@@ -1240,6 +1240,7 @@ export function AccountPage({ onAuthed, mirror }: {
       return;
     }
     if (tab === "register") {
+      if (mirror) return; // 镜像/APP 不提供注册，见引导面板
       if (!validEmail(email)) { setError("请输入正确的邮箱"); return; }
       if (username.trim() && username.trim().length < 2) {
         setError("用户名至少 2 个字符，也可以不填"); return;
@@ -1247,7 +1248,7 @@ export function AccountPage({ onAuthed, mirror }: {
       if (!validPassword(password)) {
         setError("密码需 8–72 位，并同时包含字母和数字"); return;
       }
-      if (!mirror && config?.mode === "email" && !/^\d{6}$/.test(code.trim())) {
+      if (!/^\d{6}$/.test(code.trim())) {
         setError("请输入邮箱收到的 6 位验证码"); return;
       }
       if (!registerPow.ready) { setError("无感知安全校验还没完成，请稍候"); return; }
@@ -1337,7 +1338,7 @@ export function AccountPage({ onAuthed, mirror }: {
       <BlogTitle eyebrow="账号"
         title={tab === "login" ? "登录" : tab === "register" ? "注册" : "找回密码"}
         desc={mirror
-          ? "这是镜像/APP 的本机账号：注册、登录、点赞评论、笔记错题、进度和编辑都保存在当前设备，与主站账号不互通。用户名 ruiao 首次在本机注册会成为这台设备的管理员。"
+          ? "镜像/APP 已关闭本机注册：新账号统一到主站用邮箱验证码注册。已有本机账号（含本机管理员）可继续登录，点赞评论、笔记错题、进度和编辑保存在当前设备，与主站账号不互通。"
           : "主站账号用邮箱注册，进度、收藏、笔记和错题跟账号云同步。站长用管理员账号登录后可直接增删改全部内容。"} />
       <div className="grid gap-4 sm:grid-cols-[1fr_320px]">
         <div>
@@ -1383,33 +1384,43 @@ export function AccountPage({ onAuthed, mirror }: {
               </>
             )}
 
-            {tab === "register" && (
+            {tab === "register" && mirror && (
+              <div className="space-y-3">
+                <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
+                  style={{ background: "var(--accent-tint)", color: "var(--ink-muted)" }}>
+                  注册必须有邮箱验证码。镜像/APP 是静态页面、没有服务器发邮件，
+                  发信密钥也不能放进前端代码，所以这里不再提供无验证码的本机注册。
+                </p>
+                <ol className="list-decimal space-y-2 pl-5 text-sm leading-[1.8] text-[var(--ink-muted)]">
+                  <li>打开主站博客（在 Muse 里打开「RA · RalpRong（芮傲）的博客」），点「登录 / 注册 → 注册」。</li>
+                  <li>填邮箱、点「发送验证码」，把邮箱收到的 6 位验证码填回去即可注册并登录。</li>
+                  <li>已有本机账号不受影响：切到「登录」照常登录（含本机管理员），忘记密码可用恢复码在「找回密码」重置。</li>
+                </ol>
+                <p className="text-[13px] leading-relaxed text-[var(--ink-subtle)]">
+                  等博客转到自己服务器后，镜像/APP 会接后端 API，届时这里也能直接邮箱验证码注册，全站统一账号。
+                </p>
+                <button type="button" className="btn-primary w-full py-3"
+                  onClick={() => switchTab("login")}>
+                  已有本机账号，去登录
+                </button>
+              </div>
+            )}
+
+            {tab === "register" && !mirror && (
               <>
                 {authConfig.isPending && (
                   <p className="text-sm text-[var(--ink-subtle)]">正在读取注册方式…</p>
                 )}
-                {!mirror && config?.mode === "closed" && (
+                {config?.mode === "closed" && (
                   <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
                     style={{ background: "var(--danger-tint)", color: "var(--danger)" }}>
                     站长已关闭新用户注册。已有账号仍可登录。
                   </p>
                 )}
-                {!mirror && config?.mode === "email" && !config.emailDeliveryConfigured && (
+                {config?.mode === "email" && !config.emailDeliveryConfigured && (
                   <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
                     style={{ background: "var(--danger-tint)", color: "var(--danger)" }}>
-                    站长尚未配置 SMTP 发信通道，暂时无法发送邮箱验证码。管理员登录后可在个人中心配置发信，或临时开放注册。
-                  </p>
-                )}
-                {!mirror && config?.mode === "open" && (
-                  <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
-                    style={{ background: "var(--accent-tint)", color: "var(--ink-muted)" }}>
-                    站长当前临时开放注册：仍有无感知校验和限流，但邮箱暂未验证。
-                  </p>
-                )}
-                {mirror && (
-                  <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
-                    style={{ background: "var(--accent-tint)", color: "var(--ink-muted)" }}>
-                    本机注册不需要邮箱验证码。注册成功后会生成恢复码，请务必保存；清除浏览器数据或卸载 APP 会删除本机账号数据。
+                    站长尚未配置 SMTP 发信通道，暂时无法发送邮箱验证码。注册必须验证码，配置好发信后即可注册。
                   </p>
                 )}
                 <Field label="邮箱">
@@ -1435,7 +1446,7 @@ export function AccountPage({ onAuthed, mirror }: {
                     autoComplete="new-password" value={password}
                     onChange={(e) => setPassword(e.target.value)} className="input w-full" />
                 </Field>
-                {!mirror && config?.mode === "email" && (
+                {config?.mode !== "closed" && (
                   <Field label="邮箱验证码（10 分钟有效）">
                     <div className="flex gap-2">
                       <input {...FIELDS.register.verificationCode} aria-label="邮箱验证码"
@@ -1443,7 +1454,7 @@ export function AccountPage({ onAuthed, mirror }: {
                         onChange={(e) => setCode(e.target.value)} className="input min-w-0 flex-1"
                         placeholder="6 位数字" />
                       <button type="button" onClick={requestCode}
-                        disabled={sendCode.isPending || cooldown > 0 || !config.emailDeliveryConfigured}
+                        disabled={sendCode.isPending || cooldown > 0 || !config?.emailDeliveryConfigured}
                         className="btn-secondary shrink-0 px-4">
                         {cooldown > 0 ? `${cooldown} 秒后重发` : sendCode.isPending ? "发送中…" : "发送验证码"}
                       </button>
@@ -1497,6 +1508,7 @@ export function AccountPage({ onAuthed, mirror }: {
               </>
             )}
 
+            {!(mirror && tab === "register") && (
             <div className="flex items-center gap-2 text-[13px] text-[var(--ink-subtle)]" role="status">
               <span className="pulse-dot" aria-hidden="true" />
               <span>{activePow.statusText}，不用看图或滑块。</span>
@@ -1507,12 +1519,14 @@ export function AccountPage({ onAuthed, mirror }: {
                 </button>
               )}
             </div>
+            )}
             {notice && (
               <p role="status" className="text-sm leading-relaxed" style={{ color: "var(--success)" }}>
                 {notice}
               </p>
             )}
             <ErrorText text={error} />
+            {!(mirror && tab === "register") && (
             <button type="submit"
               disabled={pending || !activePow.ready ||
                 (tab === "register" && !!registrationBlocked)}
@@ -1524,9 +1538,10 @@ export function AccountPage({ onAuthed, mirror }: {
                   : tab === "login"
                     ? "登录"
                     : tab === "register"
-                      ? mirror ? "注册本机账号" : "注册并登录"
+                      ? "注册并登录"
                       : "重置密码"}
             </button>
+            )}
           </form>
         </div>
         <aside className="panel spot p-5" aria-label="登录后能做什么">
@@ -1541,8 +1556,8 @@ export function AccountPage({ onAuthed, mirror }: {
           </ul>
           <p className="mt-4 text-[13px] leading-relaxed text-[var(--ink-subtle)]">
             {mirror
-              ? "本机账号与主站账号不互通；换设备或清除浏览器数据后，本机数据不会自动跟过去。"
-              : "镜像/APP 里是独立的本机账号，与主站账号不互通；主站数据跟账号云同步。"}
+              ? "新注册统一走主站邮箱验证码；已有本机账号与主站账号不互通，换设备或清除浏览器数据后，本机数据不会自动跟过去。"
+              : "镜像/APP 已关闭本机注册，新账号都在主站邮箱验证码注册；已有本机账号与主站不互通，主站数据跟账号云同步。"}
           </p>
         </aside>
       </div>

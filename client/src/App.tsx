@@ -387,7 +387,7 @@ const NAV_ITEMS: { kind: View["kind"]; label: string; icon: string }[] = [
 
 export function App({ blog = false }: { blog?: boolean }) {
   const queryClient = useQueryClient();
-  const mirror = blog; // GitHub 静态镜像/APP：完整本机账号与数据，保存在当前设备 localStorage
+  const mirror = blog; // GitHub 静态镜像/APP：已有本机账号可登录，数据保存在当前设备；新注册统一主站邮箱验证码
   const [token, setToken] = useState<string>(() => loadLocal<string>("fw-token", ""));
   const state = useQuery({
     queryKey: ["state", token],
@@ -1508,7 +1508,7 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, user, history
           </dl>
           {mirror && (
             <p className="mt-5 text-[13px] leading-relaxed text-[var(--ink-tertiary)]">
-              这是 GitHub 镜像/APP 版：可注册本机账号，点赞评论、笔记错题、进度与编辑都保存在当前设备，与主站账号不互通。
+              这是 GitHub 镜像/APP 版：新账号统一到主站用邮箱验证码注册；已有本机账号可继续登录，点赞评论、笔记错题、进度与编辑保存在当前设备，与主站账号不互通。
             </p>
           )}
         </div>
@@ -1560,7 +1560,7 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, user, history
           <p className="min-w-[240px] flex-1 text-sm leading-[1.8] text-[var(--ink-muted)]">
             <span className="font-semibold text-[var(--ink)]">注册一个账号，博客就不只是能看了：</span>
             {mirror
-              ? "点赞评论、私人笔记、错题本、学习打卡和进度都保存在这台设备；本机账号与主站不互通。"
+              ? "新账号请到主站用邮箱验证码注册；已有本机账号登录后，点赞评论、私人笔记、错题本、学习打卡和进度保存在这台设备。"
               : "点赞评论、私人笔记、错题本、学习打卡，进度跟账号云同步，换设备登录还在。"}
           </p>
           <button type="button" className="btn-primary shrink-0 px-5"

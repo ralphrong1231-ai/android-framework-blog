@@ -231,7 +231,7 @@ export function PersonalCenter({ user, token, favorites, onOpenFavorite, doneKp,
             </p>
             {user.email && (
               <p className="mt-1 break-all text-[13px] text-[var(--ink-subtle)]">
-                {user.email} · {mirror ? "本机账号（邮箱未验证）" : user.emailVerified ? "邮箱已验证" : "邮箱未验证"}
+                {user.email} · {mirror ? "已有本机账号" : user.emailVerified ? "邮箱已验证" : "邮箱未验证"}
               </p>
             )}
             <p className="mt-1.5 text-sm text-[var(--ink-muted)]">
@@ -724,7 +724,7 @@ function AccountSettings({ user, token, mirror }: {
 /* ---------- 管理员注册安全 / SMTP 发信 ---------- */
 function SecuritySettings({ token, mirror }: { token: string; mirror?: boolean }) {
   const queryClient = useQueryClient();
-  const [mode, setMode] = useState<"email" | "open" | "closed">("email");
+  const [mode, setMode] = useState<"email" | "closed">("email");
   const [difficulty, setDifficulty] = useState(16);
   const [msg, setMsg] = useState("");
   const [msgError, setMsgError] = useState(false);
@@ -749,11 +749,7 @@ function SecuritySettings({ token, mirror }: { token: string; mirror?: boolean }
   });
   useEffect(() => {
     if (!authConfig.data) return;
-    if (authConfig.data.mode === "open" || authConfig.data.mode === "closed") {
-      setMode(authConfig.data.mode);
-    } else {
-      setMode("email");
-    }
+    setMode(authConfig.data.mode === "closed" ? "closed" : "email");
     setDifficulty(authConfig.data.powDifficulty);
   }, [authConfig.data]);
   useEffect(() => {
@@ -808,16 +804,16 @@ function SecuritySettings({ token, mirror }: { token: string; mirror?: boolean }
 
   return (
     <>
-      <SectionTitle id="me-security" title={mirror ? "本机注册安全" : "注册安全与发信"} />
+      <SectionTitle id="me-security" title={mirror ? "本机账号安全" : "注册安全与发信"} />
       <section className="panel space-y-4 p-5" aria-label="注册安全设置">
         {mirror ? (
           <p className="text-sm leading-relaxed text-[var(--ink-muted)]">
-            镜像/APP 使用邮箱格式注册、蜜罐、无感知 PoW、本地限流和恢复码。没有服务器，所以不能发邮箱验证码；这里只能调整这台设备的 PoW 难度。
+            镜像/APP 已关闭本机注册：新账号统一到主站用邮箱验证码注册（镜像没有服务器，不能发验证码）。已有本机账号（含本机管理员）可继续登录，忘记密码用恢复码重置；这里只能调整这台设备的 PoW 难度。转到自己服务器后，镜像/APP 将接后端 API 统一邮箱验证码注册。
           </p>
         ) : (
           <>
             <p className="text-sm leading-relaxed text-[var(--ink-muted)]">
-              默认邮箱验证码注册。未配置 SMTP 时注册会明确提示不可用，不会假装已发送；你也可以临时开放注册或关闭注册。无感知校验包含蜜罐、表单时长和 PoW，不用图片/滑块。
+              注册必须邮箱验证码，没有免验证码模式。未配置 SMTP 时注册会明确提示不可用，不会假装已发送；你也可以关闭新用户注册。无感知校验包含蜜罐、表单时长和 PoW，不用图片/滑块。
             </p>
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">注册模式</span>
@@ -825,7 +821,6 @@ function SecuritySettings({ token, mirror }: { token: string; mirror?: boolean }
                 onChange={(e) => setMode(e.target.value as typeof mode)}
                 className="input w-full">
                 <option value="email">邮箱验证码注册（推荐）</option>
-                <option value="open">临时开放注册（邮箱未验证，仍有 PoW/限流）</option>
                 <option value="closed">关闭新用户注册</option>
               </select>
             </label>
