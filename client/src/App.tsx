@@ -19,6 +19,7 @@ import {
 } from "./data/knowledge";
 import {
   AccountPage, AndroidAppDownloadButton, ANDROID_APP_DOWNLOAD_URL, ANDROID_APP_META, ArticleEditor, ArticlePage,
+  MAIN_SITE_URL,
   ArticleRow, ArticlesPage, AboutPage,
   AvatarBadge, CategoriesPage, DeepView, KpEditor, PROFILE, ProfileMetaChips, SkillChips,
   displayName, fmtDate,
@@ -910,7 +911,7 @@ export function App({ blog = false }: { blog?: boolean }) {
             <CategoriesPage articles={articles}
               onPick={(filter) => go({ kind: "articles", filter })} />
           ) : view.kind === "about" ? (
-            <AboutPage articleCount={articles.length} kpTotal={TOTAL_KP}
+            <AboutPage articleCount={articles.length} kpTotal={TOTAL_KP} mirror={mirror}
               onArticles={() => go({ kind: "articles", filter: "全部" })}
               onColumn={() => go({ kind: "column" })} />
           ) : view.kind === "account" ? (
@@ -1149,6 +1150,18 @@ export function App({ blog = false }: { blog?: boolean }) {
                   onClick={() => go({ kind: "column" })}>Framework 专栏</button>
                 <button type="button" className="min-h-0 text-[var(--ink-subtle)]"
                   onClick={() => go({ kind: "about" })}>关于</button>
+                {mirror && (
+                  <a href={MAIN_SITE_URL} target="_blank" rel="noreferrer"
+                    aria-label="一键跳转主站（需登录 Muse 账号打开）"
+                    className="inline-flex items-center gap-1 font-medium no-underline"
+                    style={{ color: "var(--accent-hover)", textShadow: "0 0 12px var(--glow-cyan)" }}>
+                    主站
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M7 17 17 7" /><path d="M8 7h9v9" />
+                    </svg>
+                  </a>
+                )}
                 <a href={ANDROID_APP_DOWNLOAD_URL}
                   download="RA-blog.apk" target="_blank" rel="noreferrer"
                   aria-label={`下载 Android APP（${ANDROID_APP_META}）`}
@@ -1509,6 +1522,12 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, user, history
           {mirror && (
             <p className="mt-5 text-[13px] leading-relaxed text-[var(--ink-tertiary)]">
               这是 GitHub 镜像/APP 版：新账号统一到主站用邮箱验证码注册；已有本机账号可继续登录，点赞评论、笔记错题、进度与编辑保存在当前设备，与主站账号不互通。
+              <a href={MAIN_SITE_URL} target="_blank" rel="noreferrer"
+                aria-label="一键跳转主站（需登录 Muse 账号打开）"
+                className="ml-1.5 font-medium no-underline"
+                style={{ color: "var(--accent-hover)", textShadow: "0 0 12px var(--glow-cyan)" }}>
+                一键跳转主站 ↗
+              </a>
             </p>
           )}
         </div>

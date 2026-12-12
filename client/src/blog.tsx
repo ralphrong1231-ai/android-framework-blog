@@ -100,6 +100,30 @@ export function AndroidAppDownloadButton({ variant = "secondary", compact = fals
   );
 }
 
+/* 主站（Muse 部署，完整功能版；打开需登录 Muse 账号）。
+   镜像/APP 没有服务器：新账号邮箱验证码注册、云同步都在主站，
+   非主站各处用这个地址一键跳转（新窗口/外部浏览器打开）。 */
+export const MAIN_SITE_URL =
+  "https://muse.ai/library/artifacts/android-framework-mian-shi-xue-xi-ji-hua";
+
+export function MainSiteButton({ label = "一键跳转主站", variant = "primary", full = false }: {
+  label?: string;
+  variant?: "primary" | "secondary";
+  full?: boolean;
+}) {
+  return (
+    <a href={MAIN_SITE_URL} target="_blank" rel="noreferrer"
+      aria-label={`${label}（需登录 Muse 账号打开）`}
+      className={`${variant === "primary" ? "btn-primary" : "btn-secondary"} inline-flex items-center justify-center gap-2 no-underline ${full ? "w-full py-3" : "px-5 py-3"}`}>
+      {label}
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M7 17 17 7" /><path d="M8 7h9v9" />
+      </svg>
+    </a>
+  );
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="block">
@@ -934,11 +958,12 @@ function ProfileSectionTitle({ index, title }: { index: string; title: string })
   );
 }
 
-export function AboutPage({ articleCount, kpTotal, onArticles, onColumn }: {
+export function AboutPage({ articleCount, kpTotal, onArticles, onColumn, mirror }: {
   articleCount: number;
   kpTotal: number;
   onArticles: () => void;
   onColumn: () => void;
+  mirror?: boolean;
 }) {
   return (
     <div className="fade-in mx-auto max-w-[860px]">
@@ -1070,6 +1095,29 @@ export function AboutPage({ articleCount, kpTotal, onArticles, onColumn }: {
           <AndroidAppDownloadButton variant="primary" />
         </div>
       </section>
+      {/* 主站入口（仅镜像/APP：主站本身不显示自跳链接） */}
+      {mirror && (
+        <section aria-label="主站入口" className="panel spot reveal relative mt-4 overflow-hidden p-5 sm:p-6">
+          <div className="orb" aria-hidden="true"
+            style={{ width: 220, height: 220, top: -100, right: -60, background: "var(--glow-magenta)", opacity: 0.4 }} />
+          <div className="relative z-10 flex flex-wrap items-center gap-4">
+            <div className="min-w-[230px] flex-1">
+              <p className="mono text-xs tracking-[0.14em]" style={{ color: "var(--accent2-soft)" }}>
+                &gt; MAIN SITE · 主站
+              </p>
+              <h3 className="display-tight mt-1.5 text-[18px]">完整功能在主站</h3>
+              <p className="mt-1 text-sm leading-[1.8] text-[var(--ink-muted)]">
+                你现在看的是镜像/APP 版。新账号邮箱验证码注册、找回密码、进度云同步都在主站，
+                点击一键跳转（需登录 Muse 账号打开）。
+              </p>
+              <p className="mono mt-1.5 break-all text-[12px] leading-relaxed text-[var(--ink-tertiary)]">
+                {MAIN_SITE_URL}
+              </p>
+            </div>
+            <MainSiteButton label="一键跳转主站" />
+          </div>
+        </section>
+      )}
       <p className="mt-6 text-sm leading-relaxed text-[var(--ink-subtle)]">
         更早的笔记在 <a href="https://galphrui.github.io/ralphrong/" target="_blank" rel="noreferrer"
           style={{ color: "var(--accent-hover)" }}>Ra Android Notes</a>（148 篇），
@@ -1392,14 +1440,18 @@ export function AccountPage({ onAuthed, mirror }: {
                   发信密钥也不能放进前端代码，所以这里不再提供无验证码的本机注册。
                 </p>
                 <ol className="list-decimal space-y-2 pl-5 text-sm leading-[1.8] text-[var(--ink-muted)]">
-                  <li>打开主站博客（在 Muse 里打开「RA · RalpRong（芮傲）的博客」），点「登录 / 注册 → 注册」。</li>
+                  <li>点下方按钮一键跳转主站（需登录 Muse 账号打开），在主站里点「登录 / 注册 → 注册」。</li>
                   <li>填邮箱、点「发送验证码」，把邮箱收到的 6 位验证码填回去即可注册并登录。</li>
                   <li>已有本机账号不受影响：切到「登录」照常登录（含本机管理员），忘记密码可用恢复码在「找回密码」重置。</li>
                 </ol>
+                <MainSiteButton label="一键跳转主站注册" full />
+                <p className="mono break-all text-center text-[12px] leading-relaxed text-[var(--ink-tertiary)]">
+                  主站地址：{MAIN_SITE_URL}
+                </p>
                 <p className="text-[13px] leading-relaxed text-[var(--ink-subtle)]">
                   等博客转到自己服务器后，镜像/APP 会接后端 API，届时这里也能直接邮箱验证码注册，全站统一账号。
                 </p>
-                <button type="button" className="btn-primary w-full py-3"
+                <button type="button" className="btn-secondary w-full py-3"
                   onClick={() => switchTab("login")}>
                   已有本机账号，去登录
                 </button>
