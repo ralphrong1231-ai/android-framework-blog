@@ -449,6 +449,125 @@ export function CategoriesPage({ articles, onPick }: {
   );
 }
 
+/* ---------- 个人简介（简历职业经历部分；不含薪资/邮箱/年龄/电话） ---------- */
+// 工作经验按入职时间 2024 年 9 月起算，根据当前日期自动计算并向上取整：
+// 满一年多一天也算加一年（两年多不到三年写 3 年），正好满整年按整年算。
+const WORK_START = { year: 2024, month: 8, day: 1 }; // month 为 0 起：8 = 9 月
+export function experienceYears(now = new Date()): number {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let full = today.getFullYear() - WORK_START.year;
+  const anniversaryThisYear = new Date(today.getFullYear(), WORK_START.month, WORK_START.day);
+  if (today < anniversaryThisYear) full -= 1;
+  const lastAnniversary = new Date(WORK_START.year + full, WORK_START.month, WORK_START.day);
+  const years = today > lastAnniversary ? full + 1 : full;
+  return Math.max(1, years);
+}
+export const experienceLabel = () => `${experienceYears()} 年工作经验`;
+
+export const PROFILE = {
+  name: "芮傲",
+  alias: "RalpRong",
+  short: "RA",
+  role: "Android 系统工程师",
+  city: "深圳",
+  get experience() {
+    return experienceLabel();
+  },
+  direction: "Android 系统开发",
+  summary:
+    "具备 Android 系统定制与 AOSP 源码开发经验，能够独立完成系统应用、Framework、SystemUI、Launcher 等模块的问题定位与功能开发；熟悉智能穿戴业务与设备协议，拥有多产品、多版本及客户定制项目交付经验，能走完从需求分析、源码修改、编译联调到测试回归、量产交付的完整闭环。",
+  strengths: [
+    {
+      title: "系统定制与源码开发",
+      desc: "独立完成系统应用、Framework、SystemUI、Launcher 等模块的问题定位与功能开发，Android 8.1 / 13 多版本、多产品及客户定制版本交付。",
+    },
+    {
+      title: "系统稳定性分析",
+      desc: "实际处理过 PackageManagerService 权限撤销、Launcher 卡死、Direct Boot、CE/DE 存储、Android 13 闹钟及系统时间异常等复杂问题。",
+    },
+    {
+      title: "智能穿戴与设备协议",
+      desc: "熟悉 HTTP/TCP 设备协议、Sensor、GPS、计步、睡眠、心率等智能穿戴业务，具备跨应用、Framework、系统服务及设备协议联合排查能力。",
+    },
+    {
+      title: "多产品交付闭环",
+      desc: "从需求分析、源码修改、编译联调到测试回归、量产交付完整闭环；含 FOTA、海外版本及圆屏 / 水滴屏等异形屏适配。",
+    },
+  ],
+  skillGroups: [
+    { label: "语言与源码", skills: ["Java / Kotlin", "AOSP 源码"] },
+    { label: "系统层", skills: ["Framework", "SystemUI", "Launcher", "权限体系", "Direct Boot"] },
+    { label: "设备与协议", skills: ["Sensor / GPS", "HTTP / TCP 协议"] },
+    { label: "工具与交付", skills: ["ADB / logcat / dumpsys", "FOTA"] },
+  ],
+  timeline: [
+    {
+      period: "2024.09 — 至今",
+      title: "深圳市三基同创电子有限公司 · 安卓系统工程师",
+      desc: "Android 8.1 / 13 多版本、多产品及客户定制版本交付；系统应用定制、Framework 问题定位、FOTA、海外版本及异形屏（圆屏 / 水滴屏）适配。",
+      tag: "工作经历",
+    },
+    {
+      period: "2020 — 2024",
+      title: "郑州西亚斯学院 · 本科 · 软件工程",
+      desc: "软件工程专业本科。",
+      tag: "教育经历",
+    },
+  ],
+  projects: [
+    {
+      title: "Android 系统定制与多产品版本交付",
+      desc: "多产品分支编译验证、FOTA、SystemUI / Launcher / 相机 / 拨号等系统应用定制、多设备形态适配。",
+      tags: ["AOSP", "SystemUI", "Launcher", "FOTA"],
+    },
+    {
+      title: "隐私权限控制与设备协议系统",
+      desc: "独立负责，权限组 / 单权限二级控制方案，深入 PackageManagerService 定位权限撤销死锁与 Launcher 卡死，HTTP/TCP 协议上报。",
+      tags: ["PMS", "权限体系", "HTTP / TCP"],
+    },
+    {
+      title: "智能穿戴运动、睡眠与健康数据平台",
+      desc: "睡眠 / 运动 / 计步 / GPS / 心率业务开发、功耗优化、数据上报链路。",
+      tags: ["Sensor", "GPS", "健康数据"],
+    },
+    {
+      title: "闹钟、时间与 Direct Boot 稳定性专项",
+      desc: "Android 13 闹钟不弹窗、时间跳变、CE/DE 存储访问、多闹钟并发压测。",
+      tags: ["Direct Boot", "CE / DE", "稳定性"],
+    },
+  ],
+};
+
+export function ProfileMetaChips() {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {[PROFILE.role, `现居${PROFILE.city}`, PROFILE.experience, `方向：${PROFILE.direction}`].map((t) => (
+        <span key={t} className="badge">{t}</span>
+      ))}
+    </div>
+  );
+}
+
+export function SkillChips({ limit }: { limit?: number }) {
+  const skills = PROFILE.skillGroups.flatMap((g) => g.skills);
+  const shown = limit ? skills.slice(0, limit) : skills;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {shown.map((s) => <span key={s} className="neon-chip mono">{s}</span>)}
+    </div>
+  );
+}
+
+function ProfileSectionTitle({ index, title }: { index: string; title: string }) {
+  return (
+    <h2 className="display-tight mb-4 mt-10 flex items-baseline gap-2.5 text-xl">
+      <span className="mono text-sm" style={{ color: "var(--accent)" }}>{index}</span>
+      {title}
+      <span className="title-bar ml-1" aria-hidden="true" style={{ width: 36 }} />
+    </h2>
+  );
+}
+
 export function AboutPage({ articleCount, kpTotal, onArticles, onColumn }: {
   articleCount: number;
   kpTotal: number;
@@ -456,40 +575,108 @@ export function AboutPage({ articleCount, kpTotal, onArticles, onColumn }: {
   onColumn: () => void;
 }) {
   return (
-    <div className="fade-in mx-auto max-w-[760px]">
-      <BlogTitle eyebrow="关于博主" title="芮傲 · RalpRong" />
-      <div className="panel spot p-5 sm:p-6" style={{ borderRadius: 16 }}>
-        <div className="flex flex-wrap items-center gap-4">
-          <span className="mono flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl text-xl font-bold"
-            style={{
-              background: "linear-gradient(135deg, var(--accent), var(--accent2))",
-              color: "var(--on-accent)", boxShadow: "0 0 28px -4px var(--glow-cyan)",
-            }}
-            aria-hidden="true">RA</span>
-          <div className="min-w-[220px] flex-1">
-            <p className="display-tight text-xl">芮傲 <span className="mono text-base font-semibold">RalpRong</span></p>
-            <p className="mono mt-1 text-[13px]" style={{ color: "var(--accent-hover)" }}>
-              &gt; RA = RalpRong 的简写
-            </p>
-            <p className="mt-1 text-sm text-[var(--ink-subtle)]">Android 系统工程师 · 个人博客</p>
+    <div className="fade-in mx-auto max-w-[860px]">
+      <BlogTitle eyebrow="关于博主 · PROFILE" title="芮傲 · RalpRong"
+        desc="Android 系统工程师，现居深圳。把真实项目里踩过的坑，写成能复用的答案。" />
+
+      {/* 博主卡 */}
+      <section aria-label="个人简介" className="panel spot relative overflow-hidden p-5 sm:p-7" style={{ borderRadius: 18 }}>
+        <div className="orb" aria-hidden="true"
+          style={{ width: 260, height: 260, top: -110, right: -70, background: "var(--glow-magenta)", opacity: 0.4 }} />
+        <div className="relative z-10">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="mono flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-2xl text-[22px] font-bold"
+              style={{
+                background: "linear-gradient(135deg, var(--accent), var(--accent2))",
+                color: "var(--on-accent)", boxShadow: "0 0 32px -4px var(--glow-cyan)",
+              }}
+              aria-hidden="true">RA</span>
+            <div className="min-w-[230px] flex-1">
+              <p className="display-tight text-[26px] leading-tight">
+                芮傲 <span className="mono neon-text text-lg font-bold">RalpRong</span>
+              </p>
+              <p className="mono mt-1 text-[13px]" style={{ color: "var(--accent-hover)" }}>
+                &gt; RA = RalpRong 的简写 · {PROFILE.role}
+              </p>
+              <div className="mt-2.5"><ProfileMetaChips /></div>
+            </div>
           </div>
+          <p className="mt-5 text-[16px] leading-[1.9] text-[var(--ink)]">{PROFILE.summary}</p>
+          <p className="mt-3 text-[15px] leading-[1.85] text-[var(--ink-muted)]">
+            这个博客记录真实项目里踩过的坑和解法：故障先写现象，再写根因，最后写修复与验证。
+            博客里另有一个「Android Framework 面试学习」专栏，把三场真实面试的 77 道题和 {kpTotal} 个知识点
+            整理成精简 / 全面 / 详解三档。
+          </p>
         </div>
-        <p className="mt-5 text-[16px] leading-[1.85] text-[var(--ink)]">
-          近 3 年 AOSP / Framework 开发，主要在 Android 8.1 与 13 上做系统定制：
-          运行时权限与 PMS/AMS 改造、Sensor 接入、SELinux 节点权限、SystemUI 定制、系统服务守护与保活。
-        </p>
-        <p className="mt-3 text-[15px] leading-[1.85] text-[var(--ink-muted)]">
-          这个博客记录真实项目里踩过的坑和解法：故障先写现象，再写根因，最后写修复与验证——
-          把踩过的坑，写成能复用的答案。博客里另有一个「Android Framework 面试学习」专栏，
-          把三场真实面试的 77 道题和 {kpTotal} 个知识点整理成精简 / 全面 / 详解三档。
-        </p>
-        <div className="mt-5 flex flex-wrap gap-2">
-          <span className="neon-chip mono">AOSP</span><span className="neon-chip mono">Framework</span>
-          <span className="neon-chip mono">PMS / AMS</span><span className="neon-chip mono">Sensor</span>
-          <span className="neon-chip mono">SELinux</span><span className="neon-chip mono">SystemUI</span>
-        </div>
+      </section>
+
+      {/* 个人优势 */}
+      <ProfileSectionTitle index="01" title="个人优势" />
+      <div className="grid gap-3 sm:grid-cols-2">
+        {PROFILE.strengths.map((s, i) => (
+          <article key={s.title} className="panel spot reveal p-5">
+            <p className="mono text-xs" style={{ color: i % 2 ? "var(--accent2-soft)" : "var(--accent-hover)" }}>
+              {String(i + 1).padStart(2, "0")} / STRENGTH
+            </p>
+            <h3 className="display-tight mt-2 text-[17px]">{s.title}</h3>
+            <p className="mt-1.5 text-sm leading-[1.85] text-[var(--ink-muted)]">{s.desc}</p>
+          </article>
+        ))}
       </div>
-      <div className="mt-4 grid grid-cols-2 gap-3">
+
+      {/* 技能栈 */}
+      <ProfileSectionTitle index="02" title="技能栈" />
+      <section aria-label="技能栈" className="panel spot p-5 sm:p-6">
+        <div className="space-y-4">
+          {PROFILE.skillGroups.map((g) => (
+            <div key={g.label} className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <span className="eyebrow w-[92px] shrink-0">{g.label}</span>
+              <span className="flex flex-wrap gap-2">
+                {g.skills.map((s) => <span key={s} className="neon-chip mono">{s}</span>)}
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* 经历时间线 */}
+      <ProfileSectionTitle index="03" title="经历" />
+      <section aria-label="工作与教育经历" className="panel spot p-5 sm:p-6">
+        <ol className="profile-timeline">
+          {PROFILE.timeline.map((t) => (
+            <li key={t.period} className="profile-timeline-item reveal">
+              <span className="profile-timeline-dot" aria-hidden="true" />
+              <p className="mono flex flex-wrap items-center gap-2 text-[13px]" style={{ color: "var(--accent-hover)" }}>
+                {t.period}
+                <span className="badge">{t.tag}</span>
+              </p>
+              <h3 className="display-tight mt-1.5 text-[17px] leading-snug">{t.title}</h3>
+              <p className="mt-1 text-sm leading-[1.85] text-[var(--ink-muted)]">{t.desc}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      {/* 代表项目 */}
+      <ProfileSectionTitle index="04" title="代表项目" />
+      <div className="grid gap-3 sm:grid-cols-2">
+        {PROFILE.projects.map((proj, i) => (
+          <article key={proj.title} className="panel spot reveal flex flex-col p-5">
+            <p className="mono neon-text text-[26px] font-bold leading-none">
+              {String(i + 1).padStart(2, "0")}
+            </p>
+            <h3 className="display-tight mt-3 text-[17px] leading-snug">{proj.title}</h3>
+            <p className="mt-1.5 flex-1 text-sm leading-[1.85] text-[var(--ink-muted)]">{proj.desc}</p>
+            <div className="mt-3.5 flex flex-wrap gap-1.5">
+              {proj.tags.map((t) => <span key={t} className="badge mono">{t}</span>)}
+            </div>
+          </article>
+        ))}
+      </div>
+
+      {/* 博客与专栏入口 */}
+      <ProfileSectionTitle index="05" title="博客与专栏" />
+      <div className="grid grid-cols-2 gap-3">
         <button type="button" onClick={onArticles} className="panel spot reveal p-5 text-left">
           <p className="display-tight mono neon-text text-3xl">{articleCount}</p>
           <p className="mt-1 text-sm text-[var(--ink-subtle)]">博客文章 →</p>

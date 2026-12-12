@@ -19,7 +19,7 @@ import {
 } from "./data/knowledge";
 import {
   AccountPage, ArticleEditor, ArticlePage, ArticleRow, ArticlesPage, AboutPage,
-  CategoriesPage, DeepView, KpEditor, fmtDate,
+  CategoriesPage, DeepView, KpEditor, PROFILE, ProfileMetaChips, SkillChips, fmtDate,
   type Article, type ArticleFormValues, type BlogUser, type KpFormValues,
 } from "./blog";
 
@@ -1047,7 +1047,7 @@ function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, art
             芮傲 <span className="mono text-[15px] font-semibold">RalpRong</span>
           </span>
           <span className="mt-1 block text-[13px] leading-relaxed text-[var(--ink-subtle)]">
-            Android 系统工程师的个人博客
+            Android 系统工程师 · 现居深圳
           </span>
           <span className="mt-0.5 block text-[13px] leading-relaxed text-[var(--ink-tertiary)]">
             {blog ? "GitHub 只读镜像" : "项目实战、故障复盘与系统笔记"}
@@ -1246,18 +1246,20 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, onKp, onNavig
           </p>
           <p className="rise mt-2 max-w-[620px] text-[15px] leading-[1.85] text-[var(--ink-muted)]"
             style={{ animationDelay: "0.18s" }}>
-            我是芮傲（RalpRong，简写 RA），Android 系统工程师，近 3 年 AOSP / Framework 开发（8.1 / 13）。
-            这里是我的个人博客：真实项目的实战记录、故障复盘与系统笔记，先写现象，再写根因，最后写修复与验证。
+            我是芮傲（RalpRong，简写 RA），Android 系统工程师，现居深圳，{PROFILE.experience}。
+            做 Android 系统定制与 AOSP 源码开发（8.1 / 13）：系统应用、Framework、SystemUI、Launcher
+            的问题定位与功能开发，多产品、多版本及客户定制交付。这里是我的个人博客：
+            真实项目的实战记录、故障复盘与系统笔记，先写现象，再写根因，最后写修复与验证。
           </p>
           <p className="mono rise mt-5 text-[13px] sm:text-sm"
             style={{ color: "var(--accent-hover)", animationDelay: "0.24s" }}
             aria-label="命令行：whoami，芮傲 RalpRong，Android 系统工程师">
             <span aria-hidden="true">
-              <Typewriter text="$ whoami --name=芮傲 --alias=RA --role=android-system-engineer" />
+              <Typewriter text="$ whoami --name=芮傲 --alias=RA --role=android-system-engineer --city=深圳" />
             </span>
           </p>
           <div className="rise mt-5 flex flex-wrap gap-2" style={{ animationDelay: "0.32s" }}>
-            {["项目实战", "故障复盘", "AOSP 定制", "源码笔记"].map((t) => (
+            {["AOSP 源码", "Framework · SystemUI", "权限与稳定性", "Sensor · GPS", "项目实战", "故障复盘"].map((t) => (
               <span key={t} className="neon-chip">{t}</span>
             ))}
           </div>
@@ -1427,22 +1429,44 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, onKp, onNavig
         </div>
       </section>
 
-      <section aria-label="关于博主" className="panel spot reveal mt-6 flex flex-wrap items-center gap-4 p-5 sm:p-6"
+      <section aria-label="关于博主" className="panel spot reveal relative mt-6 overflow-hidden p-5 sm:p-6"
         style={{ borderRadius: 16 }}>
-        <span className="mono flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl text-lg font-bold"
-          style={{
-            background: "linear-gradient(135deg, var(--accent), var(--accent2))",
-            color: "var(--on-accent)", boxShadow: "0 0 24px -4px var(--glow-cyan)",
-          }}
-          aria-hidden="true">RA</span>
-        <div className="min-w-[220px] flex-1">
-          <p className="display-tight text-lg">芮傲 <span className="mono text-sm font-semibold">RalpRong</span></p>
-          <p className="mt-1 text-sm leading-[1.8] text-[var(--ink-subtle)]">
-            Android 系统工程师。做系统定制，也把每一次排查写成文章——问题、根因、修复、验证，一篇不落。
+        <div className="orb" aria-hidden="true"
+          style={{ width: 220, height: 220, top: -100, right: -60, background: "var(--glow-cyan)", opacity: 0.35 }} />
+        <div className="relative z-10">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="mono flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl text-lg font-bold"
+              style={{
+                background: "linear-gradient(135deg, var(--accent), var(--accent2))",
+                color: "var(--on-accent)", boxShadow: "0 0 24px -4px var(--glow-cyan)",
+              }}
+              aria-hidden="true">RA</span>
+            <div className="min-w-[220px] flex-1">
+              <p className="display-tight text-lg">
+                芮傲 <span className="mono neon-text text-sm font-bold">RalpRong</span>
+                <span className="ml-2 text-sm font-medium text-[var(--ink-subtle)]">个人简介</span>
+              </p>
+              <div className="mt-2"><ProfileMetaChips /></div>
+            </div>
+            <button type="button" className="btn-secondary shrink-0"
+              onClick={() => onNavigate({ kind: "about" })}>关于我 →</button>
+          </div>
+          <p className="mt-4 text-sm leading-[1.85] text-[var(--ink-muted)]">{PROFILE.summary}</p>
+          <p className="mono mt-3 text-[13px] leading-relaxed" style={{ color: "var(--accent-hover)" }}>
+            &gt; 2024.09 — 至今 · 深圳市三基同创电子有限公司 · 安卓系统工程师
           </p>
+          <div className="mt-4"><SkillChips limit={8} /></div>
+          <ul className="mt-4 grid gap-x-5 gap-y-1.5 sm:grid-cols-2">
+            {PROFILE.projects.map((proj, i) => (
+              <li key={proj.title} className="flex items-baseline gap-2 text-sm text-[var(--ink-muted)]">
+                <span className="mono shrink-0 text-xs" style={{ color: "var(--accent)" }}>
+                  {String(i + 1).padStart(2, "0")}
+                </span>
+                <span>{proj.title}</span>
+              </li>
+            ))}
+          </ul>
         </div>
-        <button type="button" className="btn-secondary shrink-0"
-          onClick={() => onNavigate({ kind: "about" })}>关于我 →</button>
       </section>
     </div>
   );

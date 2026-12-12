@@ -524,6 +524,37 @@ button.panel:active, a.panel:active { transform: translateY(-1px) scale(0.995); 
   html { scroll-behavior: auto; }
 }
 
+/* 个人简介经历时间线：霓虹竖线 + 发光节点 */
+.profile-timeline { position: relative; margin-left: 7px; }
+.profile-timeline::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 9999px;
+  background: linear-gradient(var(--accent), var(--accent2));
+  box-shadow: 0 0 14px -2px var(--glow-cyan), 0 0 14px -4px var(--glow-magenta);
+}
+.profile-timeline-item { position: relative; padding: 2px 0 26px 28px; }
+.profile-timeline-item:last-child { padding-bottom: 2px; }
+.profile-timeline-dot {
+  position: absolute;
+  left: -6px;
+  top: 5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--canvas);
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint), 0 0 16px -2px var(--glow-cyan);
+}
+.profile-timeline-item:nth-child(even) .profile-timeline-dot {
+  border-color: var(--accent2);
+  box-shadow: 0 0 0 3px var(--accent2-tint), 0 0 16px -2px var(--glow-magenta);
+}
+
 /* 阅读页过渡：只淡入，不位移（不干扰固定翻页条） */
 @keyframes fade-soft { from { opacity: 0; } to { opacity: 1; } }
 .fade-soft { animation: fade-soft 0.3s ease both; }
