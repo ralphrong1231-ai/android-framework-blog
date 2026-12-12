@@ -1,0 +1,32 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "jsx": "react-jsx",
+    "types": [
+      "bun-types",
+      "react",
+      "react-dom"
+    ],
+    "paths": {
+      "@hatch/space-sdk": [
+        "./standalone/sdk-package/index.ts"
+      ],
+      "@hatch/space-sdk/client": [
+        "./standalone/sdk-package/client.ts"
+      ],
+      "@hatch/space-sdk/fields": [
+        "./standalone/sdk-package/fields.ts"
+      ]
+    }
+  },
+  "include": [
+    "client/src/**/*",
+    "server/src/**/*",
+    "shared/**/*",
+    "standalone/**/*"
+  ]
+}

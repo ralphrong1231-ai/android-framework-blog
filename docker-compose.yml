@@ -1,0 +1,17 @@
+services:
+  blog:
+    build: .
+    container_name: suzuki-blog
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      # 管理员 ruiao 首次创建时的初始密码（只在数据库里还没有该账号时生效）
+      ADMIN_INITIAL_PASSWORD: "${ADMIN_INITIAL_PASSWORD:-ruiao1231}"
+      # 详解版生成用的 AI 接口（OpenAI 兼容）；不填则只能读已缓存/手写详解
+      AI_API_KEY: "${AI_API_KEY:-}"
+      AI_BASE_URL: "${AI_BASE_URL:-https://api.openai.com/v1}"
+      AI_MODEL: "${AI_MODEL:-gpt-4o-mini}"
+    volumes:
+      # 数据库持久化：删容器不丢数据，备份就拷这个目录
+      - ./data:/app/data
