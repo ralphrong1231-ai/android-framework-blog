@@ -8,7 +8,48 @@ const FIELDS = actionFields<typeof Actions>();
 import { MODULES } from "./data/modules";
 
 export type Article = ApiResponse<typeof api, "getBlog">["articles"][number];
-export type BlogUser = { id: number; username: string; role: string };
+export type BlogUser = {
+  id: number; username: string; role: string; nickname: string; avatar: string;
+};
+
+export const displayName = (u: { username: string; nickname: string }) =>
+  u.nickname.trim() || u.username;
+
+/* 头像预设：个人中心可换；未选时显示昵称首字 */
+export const AVATAR_PRESETS: { id: string; emoji: string; from: string; to: string }[] = [
+  { id: "fox", emoji: "🦊", from: "#f59e0b", to: "#ef4444" },
+  { id: "panda", emoji: "🐼", from: "#22d3ee", to: "#6366f1" },
+  { id: "rocket", emoji: "🚀", from: "#6366f1", to: "#d946ef" },
+  { id: "robot", emoji: "🤖", from: "#14b8a6", to: "#22d3ee" },
+  { id: "alien", emoji: "👾", from: "#a855f7", to: "#ec4899" },
+  { id: "owl", emoji: "🦉", from: "#f97316", to: "#a855f7" },
+  { id: "octopus", emoji: "🐙", from: "#ec4899", to: "#f43f5e" },
+  { id: "fire", emoji: "🔥", from: "#ef4444", to: "#f59e0b" },
+  { id: "bolt", emoji: "⚡", from: "#eab308", to: "#f97316" },
+  { id: "wave", emoji: "🌊", from: "#0ea5e9", to: "#22d3ee" },
+  { id: "headphones", emoji: "🎧", from: "#8b5cf6", to: "#22d3ee" },
+  { id: "book", emoji: "📚", from: "#10b981", to: "#84cc16" },
+];
+
+export function AvatarBadge({ avatar, nickname, username, size = 36 }: {
+  avatar: string; nickname: string; username: string; size?: number;
+}) {
+  const preset = AVATAR_PRESETS.find((p) => p.id === avatar);
+  const initial = (nickname.trim() || username).slice(0, 1).toUpperCase();
+  return (
+    <span aria-hidden="true" className="flex shrink-0 items-center justify-center rounded-full font-bold"
+      style={{
+        width: size, height: size, fontSize: preset ? size * 0.52 : size * 0.42,
+        background: preset
+          ? `linear-gradient(135deg, ${preset.from}, ${preset.to})`
+          : "linear-gradient(135deg, var(--accent), var(--accent2))",
+        color: "#fff",
+        boxShadow: "0 0 14px -4px var(--glow-cyan)",
+      }}>
+      {preset ? preset.emoji : initial}
+    </span>
+  );
+}
 
 export function fmtDate(iso: string): string {
   const d = new Date(iso);
@@ -178,7 +219,9 @@ export function Markdown({ text }: { text: string }) {
 }
 
 /* ---------- 文章列表 / 详情 ---------- */
-export function ArticleRow({ article, onOpen }: { article: Article; onOpen: () => void }) {
+export function ArticleRow({ article, likeCount = 0, commentCount = 0, onOpen }: {
+  article: Article; likeCount?: number; commentCount?: number; onOpen: () => void;
+}) {
   return (
     <button type="button" onClick={onOpen}
       className="row-hover reveal block w-full rounded-lg px-2 py-4 text-left"
@@ -189,6 +232,12 @@ export function ArticleRow({ article, onOpen }: { article: Article; onOpen: () =
         {article.status === "draft" && <span className="badge" style={{ color: "var(--danger)" }}>草稿</span>}
         <span>芮傲</span>
         {article.tags.slice(0, 3).map((t) => <span key={t}>#{t}</span>)}
+        {(likeCount > 0 || commentCount > 0) && (
+          <span className="mono ml-auto">
+            {likeCount > 0 ? `♥ ${likeCount}` : ""}{likeCount > 0 && commentCount > 0 ? " · " : ""}
+            {commentCount > 0 ? `评论 ${commentCount}` : ""}
+          </span>
+        )}
       </span>
       <span className="mt-1.5 block text-[17px] font-medium leading-relaxed">{article.title}</span>
       {article.summary && (
@@ -200,10 +249,12 @@ export function ArticleRow({ article, onOpen }: { article: Article; onOpen: () =
   );
 }
 
-export function ArticlesPage({ articles, isAdmin, initialFilter, onOpen, onNew }: {
+export function ArticlesPage({ articles, isAdmin, initialFilter, likeCounts, commentCounts, onOpen, onNew }: {
   articles: Article[];
   isAdmin: boolean;
   initialFilter: string;
+  likeCounts?: Record<string, number>;
+  commentCounts?: Record<string, number>;
   onOpen: (id: number) => void;
   onNew: () => void;
 }) {
@@ -237,7 +288,12 @@ export function ArticlesPage({ articles, isAdmin, initialFilter, onOpen, onNew }
         </p>
       )}
       <div>
-        {list.map((a) => <ArticleRow key={a.id} article={a} onOpen={() => onOpen(a.id)} />)}
+        {list.map((a) => (
+          <ArticleRow key={a.id} article={a}
+            likeCount={likeCounts?.[String(a.id)] ?? 0}
+            commentCount={commentCounts?.[String(a.id)] ?? 0}
+            onOpen={() => onOpen(a.id)} />
+        ))}
         {list.length === 0 && (
           <p className="py-16 text-center text-sm text-[var(--ink-subtle)]">
             这个分类下还没有文章{isAdmin ? "，点「写新文章」发第一篇" : ""}。
@@ -248,11 +304,18 @@ export function ArticlesPage({ articles, isAdmin, initialFilter, onOpen, onNew }
   );
 }
 
-export function ArticlePage({ article, isAdmin, favorited, onToggleFav, onEdit, onDelete, onBack }: {
+export function ArticlePage({ article, isAdmin, favorited, onToggleFav, likeCount, liked,
+  onToggleLike, token, user, onLogin, onEdit, onDelete, onBack }: {
   article: Article;
   isAdmin: boolean;
   favorited: boolean;
   onToggleFav: () => void;
+  likeCount: number;
+  liked: boolean;
+  onToggleLike: () => void;
+  token: string;
+  user: BlogUser | null;
+  onLogin: () => void;
   onEdit: () => void;
   onDelete: () => void;
   onBack: () => void;
@@ -275,6 +338,11 @@ export function ArticlePage({ article, isAdmin, favorited, onToggleFav, onEdit, 
         <p className="mt-3 text-[15px] leading-[1.8] text-[var(--ink-subtle)]">{article.summary}</p>
       )}
       <div className="mt-5 flex flex-wrap gap-2">
+        <button type="button" aria-pressed={liked} aria-label={liked ? "取消点赞" : "点赞"}
+          onClick={onToggleLike} className="btn-secondary"
+          style={liked ? { color: "var(--accent2)", borderColor: "var(--accent2)" } : undefined}>
+          {liked ? "♥" : "♡"} 点赞{likeCount > 0 ? ` ${likeCount}` : ""}
+        </button>
         <button type="button" aria-pressed={favorited} onClick={onToggleFav} className="btn-secondary">
           {favorited ? "★ 已收藏" : "☆ 收藏"}
         </button>
@@ -298,7 +366,110 @@ export function ArticlePage({ article, isAdmin, favorited, onToggleFav, onEdit, 
       <div className="mt-8">
         <Markdown text={article.body} />
       </div>
+      <CommentsSection articleId={article.id} token={token} user={user} onLogin={onLogin} />
     </article>
+  );
+}
+
+/* ---------- 文章评论 ---------- */
+function CommentsSection({ articleId, token, user, onLogin }: {
+  articleId: number;
+  token: string;
+  user: BlogUser | null;
+  onLogin: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+  const comments = useQuery({
+    queryKey: ["comments", articleId, token],
+    queryFn: () => api.getComments({ token: token || undefined, articleId }),
+  });
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ["comments", articleId] });
+    queryClient.invalidateQueries({ queryKey: ["blog"] });
+  };
+  const add = useMutation({
+    mutationFn: () => api.addComment({ token, articleId, body: draft.trim() }),
+    onSuccess: () => { setDraft(""); setError(""); invalidate(); },
+    onError: (e) => setError(e instanceof Error ? e.message : "评论失败，请重试"),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteComment({ token, id }),
+    onSuccess: invalidate,
+    onError: (e) => setError(e instanceof Error ? e.message : "删除失败"),
+  });
+  const list = comments.data?.comments ?? [];
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!draft.trim()) { setError("评论不能为空"); return; }
+    add.mutate();
+  };
+  return (
+    <section aria-label="文章评论" className="mt-12 pt-6" style={{ borderTop: "1px solid var(--hairline)" }}>
+      <h2 className="display-tight text-lg">
+        <span className="mono mr-2 text-sm" style={{ color: "var(--accent)" }}>&gt;</span>
+        评论{list.length > 0 ? `（${list.length}）` : ""}
+      </h2>
+      {user ? (
+        <form onSubmit={submit} className="panel mt-4 p-4">
+          <div className="flex items-start gap-3">
+            <AvatarBadge avatar={user.avatar} nickname={user.nickname} username={user.username} size={36} />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium">{displayName(user)}</p>
+              <textarea {...FIELDS.addComment.body} aria-label="写评论" value={draft}
+                onChange={(e) => setDraft(e.target.value)} rows={3}
+                placeholder="聊聊你的看法、补充或踩过的坑…" className="input mt-2 w-full" />
+              <ErrorText text={error} />
+              <button type="submit" disabled={add.isPending} className="btn-primary mt-2 px-5">
+                {add.isPending ? "发表中…" : "发表评论"}
+              </button>
+            </div>
+          </div>
+        </form>
+      ) : (
+        <div className="panel mt-4 flex flex-wrap items-center gap-3 p-4">
+          <p className="min-w-[200px] flex-1 text-sm text-[var(--ink-subtle)]">
+            登录后可以点赞、收藏、评论，还能记私人笔记、用错题本和打卡，进度跟账号同步。
+          </p>
+          <button type="button" onClick={onLogin} className="btn-primary shrink-0 px-5">登录 / 注册</button>
+        </div>
+      )}
+      <div className="mt-2">
+        {comments.isPending && <p className="py-6 text-sm text-[var(--ink-subtle)]">评论加载中…</p>}
+        {comments.isError && (
+          <p className="py-6 text-sm text-[var(--ink-subtle)]">
+            评论加载失败。
+            <button type="button" onClick={() => comments.refetch()} className="ml-2 font-medium"
+              style={{ color: "var(--accent-hover)" }}>重试</button>
+          </p>
+        )}
+        {!comments.isPending && list.length === 0 && (
+          <p className="py-8 text-center text-sm text-[var(--ink-subtle)]">还没有评论，来抢沙发。</p>
+        )}
+        {list.map((c) => (
+          <div key={c.id} className="flex gap-3 px-1 py-4" style={{ borderBottom: "1px solid var(--hairline)" }}>
+            <AvatarBadge avatar={c.author.avatar} nickname={c.author.nickname}
+              username={c.author.username} size={36} />
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-medium">{displayName(c.author)}</span>
+                {c.author.role === "admin" && <span className="badge badge-accent">站长</span>}
+                <span className="mono text-xs text-[var(--ink-tertiary)]">{fmtDate(c.createdAt)}</span>
+                {(c.mine || user?.role === "admin") && (
+                  <button type="button" aria-label={`删除 ${displayName(c.author)} 的评论`}
+                    onClick={() => remove.mutate(c.id)}
+                    className="ml-auto min-h-0 rounded-md px-2 py-1 text-xs text-[var(--ink-tertiary)]">
+                    删除
+                  </button>
+                )}
+              </p>
+              <p className="mt-1 whitespace-pre-wrap text-[15px] leading-[1.8] text-[var(--ink-muted)]">{c.body}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -698,24 +869,14 @@ export function AboutPage({ articleCount, kpTotal, onArticles, onColumn }: {
   );
 }
 
-/* ---------- 账号中心 ---------- */
-export function AccountPage({ user, token, favorites, onAuthed, onLogout, onOpenFavorite }: {
-  user: BlogUser | null;
-  token: string;
-  favorites: { key: string; label: string; sub: string }[];
+/* ---------- 登录 / 注册（登录后进入个人中心，见 personal.tsx） ---------- */
+export function AccountPage({ onAuthed }: {
   onAuthed: (token: string, user: BlogUser) => void;
-  onLogout: () => void;
-  onOpenFavorite: (key: string) => void;
 }) {
-  const queryClient = useQueryClient();
   const [tab, setTab] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
-  const [oldPassword, setOldPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [pwMsg, setPwMsg] = useState("");
-  const [resetPw, setResetPw] = useState<Record<number, string>>({});
 
   const auth = useMutation({
     mutationFn: async () => tab === "login"
@@ -724,165 +885,72 @@ export function AccountPage({ user, token, favorites, onAuthed, onLogout, onOpen
     onSuccess: (data) => { setError(""); setPassword(""); onAuthed(data.token, data.user); },
     onError: (e) => setError(e instanceof Error ? e.message : "操作失败，请重试"),
   });
-  const changePw = useMutation({
-    mutationFn: () => api.changePassword({ token, oldPassword, newPassword }),
-    onSuccess: () => {
-      setOldPassword(""); setNewPassword("");
-      setPwMsg("密码已修改，其他设备上的登录已失效。");
-    },
-    onError: (e) => setPwMsg(e instanceof Error ? e.message : "修改失败"),
-  });
-  const users = useQuery({
-    queryKey: ["users", token],
-    queryFn: () => api.listUsers({ token }),
-    enabled: user?.role === "admin",
-  });
-  const manage = useMutation({
-    mutationFn: (args: { userId: number; action: "disable" | "enable" | "resetPassword"; newPassword?: string }) =>
-      api.adminManageUser({ token, ...args }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["users"] });
-      setPwMsg("已处理。");
-    },
-    onError: (e) => setPwMsg(e instanceof Error ? e.message : "操作失败"),
-  });
 
-  if (!user) {
-    const submit = (e: FormEvent) => {
-      e.preventDefault();
-      if (username.trim().length < 2) { setError("用户名至少 2 个字符"); return; }
-      if (tab === "register" && password.length < 6) { setError("密码至少 6 位"); return; }
-      if (!password) { setError("请输入密码"); return; }
-      setError("");
-      auth.mutate();
-    };
-    return (
-      <div className="fade-in mx-auto max-w-[440px]">
-        <BlogTitle eyebrow="账号" title={tab === "login" ? "登录" : "注册"}
-          desc="登录后可以收藏文章与知识点、记录自己的学习进度。站长用管理员账号登录后可直接增删改全部内容。" />
-        <div className="mb-4 flex rounded-full p-0.5" role="group" aria-label="登录或注册"
-          style={{ background: "var(--surface1)", border: "1px solid var(--hairline)" }}>
-          {([["login", "登录"], ["register", "注册"]] as const).map(([value, label]) => (
-            <button key={value} type="button" aria-pressed={tab === value}
-              onClick={() => { setTab(value); setError(""); }}
-              className="min-h-0 flex-1 rounded-full px-3 py-2 text-sm font-medium"
-              style={tab === value
-                ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", fontWeight: 650 }
-                : { color: "var(--ink-subtle)" }}>
-              {label}
-            </button>
-          ))}
-        </div>
-        <form onSubmit={submit} className="panel spot space-y-3 p-5">
-          <Field label="用户名">
-            <input {...FIELDS.register.username} aria-label="用户名" autoComplete="username" value={username}
-              onChange={(e) => setUsername(e.target.value)} className="input w-full" />
-          </Field>
-          <Field label={tab === "register" ? "密码（至少 6 位）" : "密码"}>
-            <input {...FIELDS.register.password} aria-label="密码" type="password"
-              autoComplete={tab === "register" ? "new-password" : "current-password"}
-              value={password} onChange={(e) => setPassword(e.target.value)} className="input w-full" />
-          </Field>
-          <ErrorText text={error} />
-          <button type="submit" disabled={auth.isPending} className="btn-primary w-full py-3">
-            {auth.isPending ? "处理中…" : tab === "login" ? "登录" : "注册并登录"}
-          </button>
-        </form>
-      </div>
-    );
-  }
-
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (username.trim().length < 2) { setError("用户名至少 2 个字符"); return; }
+    if (tab === "register" && password.length < 6) { setError("密码至少 6 位"); return; }
+    if (!password) { setError("请输入密码"); return; }
+    setError("");
+    auth.mutate();
+  };
+  const benefits = [
+    ["点赞 · 收藏 · 评论", "和站长、其他读者在文章下交流"],
+    ["私人笔记", "每个知识点都能写自己的理解，只有你看得见"],
+    ["错题本", "闪卡/抽题没记住的自动入册，反复复习到掌握"],
+    ["打卡与云同步", "进度、收藏、笔记、错题跟账号走，换设备登录还在"],
+    ["继续学习", "首页直接续上上次学到的知识点或文章"],
+  ];
   return (
     <div className="fade-in mx-auto max-w-[760px]">
-      <BlogTitle eyebrow="账号" title={user.username}
-        desc={user.role === "admin"
-          ? "管理员 · 最高权限：可增删改文章与知识点、管理注册用户。"
-          : "普通用户：可收藏、记录自己的学习进度。"} />
-      <div className="flex flex-wrap gap-2">
-        <span className="badge badge-accent">{user.role === "admin" ? "管理员" : "普通用户"}</span>
-        <button type="button" onClick={onLogout} className="btn-secondary">退出登录</button>
-      </div>
-
-      <h2 className="display-tight mb-2 mt-10 text-lg">我的收藏（{favorites.length}）</h2>
-      <div>
-        {favorites.map((f) => (
-          <button key={f.key} type="button" onClick={() => onOpenFavorite(f.key)}
-            className="row-hover block w-full rounded-lg px-2 py-3 text-left"
-            style={{ borderBottom: "1px solid var(--hairline)" }}>
-            <span className="block text-[15px] font-medium leading-relaxed">{f.label}</span>
-            <span className="mt-0.5 block text-xs text-[var(--ink-subtle)]">{f.sub}</span>
-          </button>
-        ))}
-        {favorites.length === 0 && (
-          <p className="py-8 text-center text-sm text-[var(--ink-subtle)]">
-            还没有收藏。在文章或知识点页面点「收藏」就会出现在这里。
-          </p>
-        )}
-      </div>
-
-      <h2 className="display-tight mb-3 mt-10 text-lg">修改密码</h2>
-      <form className="panel space-y-3 p-5" onSubmit={(e) => {
-        e.preventDefault();
-        if (newPassword.length < 6) { setPwMsg("新密码至少 6 位"); return; }
-        changePw.mutate();
-      }}>
-        <Field label="旧密码">
-          <input {...FIELDS.changePassword.oldPassword} aria-label="旧密码" type="password" autoComplete="current-password"
-            value={oldPassword} onChange={(e) => setOldPassword(e.target.value)} className="input w-full" />
-        </Field>
-        <Field label="新密码（至少 6 位）">
-          <input {...FIELDS.changePassword.newPassword} aria-label="新密码" type="password" autoComplete="new-password"
-            value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="input w-full" />
-        </Field>
-        {pwMsg && <p className="text-sm" style={{ color: "var(--ink-muted)" }}>{pwMsg}</p>}
-        <button type="submit" disabled={changePw.isPending} className="btn-primary w-full py-2.5">
-          {changePw.isPending ? "修改中…" : "修改密码"}
-        </button>
-      </form>
-
-      {user.role === "admin" && (
-        <>
-          <h2 className="display-tight mb-2 mt-10 text-lg">注册用户管理</h2>
-          {users.isPending && <p className="text-sm text-[var(--ink-subtle)]">加载中…</p>}
-          <div>
-            {(users.data?.users ?? []).map((u) => (
-              <div key={u.id} className="px-2 py-3" style={{ borderBottom: "1px solid var(--hairline)" }}>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[15px] font-medium">{u.username}</span>
-                  <span className="badge">{u.role === "admin" ? "管理员" : "普通用户"}</span>
-                  {u.disabled && <span className="badge" style={{ color: "var(--danger)" }}>已禁用</span>}
-                  <span className="mono text-xs text-[var(--ink-tertiary)]">{fmtDate(u.createdAt)} 注册</span>
-                  {u.role !== "admin" && (
-                    <button type="button" className="btn-secondary ml-auto"
-                      onClick={() => manage.mutate({ userId: u.id, action: u.disabled ? "enable" : "disable" })}>
-                      {u.disabled ? "启用" : "禁用"}
-                    </button>
-                  )}
-                </div>
-                {u.role !== "admin" && (
-                  <div className="mt-2 flex gap-2">
-                    <input {...FIELDS.adminManageUser.newPassword} aria-label={`重置 ${u.username} 的密码`} type="text"
-                      placeholder="重置为新密码（至少 6 位）"
-                      value={resetPw[u.id] ?? ""}
-                      onChange={(e) => setResetPw({ ...resetPw, [u.id]: e.target.value })}
-                      className="input flex-1" style={{ minHeight: 38, fontSize: 14 }} />
-                    <button type="button" className="btn-secondary"
-                      onClick={() => manage.mutate({
-                        userId: u.id, action: "resetPassword", newPassword: resetPw[u.id] ?? "",
-                      })}>
-                      重置密码
-                    </button>
-                  </div>
-                )}
-              </div>
+      <BlogTitle eyebrow="账号" title={tab === "login" ? "登录" : "注册"}
+        desc="注册一个账号，这个博客就不只是能看了：你的学习轨迹会跟账号走。站长用管理员账号登录后可直接增删改全部内容。" />
+      <div className="grid gap-4 sm:grid-cols-[1fr_320px]">
+        <div>
+          <div className="mb-4 flex rounded-full p-0.5" role="group" aria-label="登录或注册"
+            style={{ background: "var(--surface1)", border: "1px solid var(--hairline)" }}>
+            {([["login", "登录"], ["register", "注册"]] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={tab === value}
+                onClick={() => { setTab(value); setError(""); }}
+                className="min-h-0 flex-1 rounded-full px-3 py-2 text-sm font-medium"
+                style={tab === value
+                  ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", fontWeight: 650 }
+                  : { color: "var(--ink-subtle)" }}>
+                {label}
+              </button>
             ))}
           </div>
-        </>
-      )}
+          <form onSubmit={submit} className="panel spot space-y-3 p-5">
+            <Field label="用户名">
+              <input {...FIELDS.register.username} aria-label="用户名" autoComplete="username" value={username}
+                onChange={(e) => setUsername(e.target.value)} className="input w-full" />
+            </Field>
+            <Field label={tab === "register" ? "密码（至少 6 位）" : "密码"}>
+              <input {...FIELDS.register.password} aria-label="密码" type="password"
+                autoComplete={tab === "register" ? "new-password" : "current-password"}
+                value={password} onChange={(e) => setPassword(e.target.value)} className="input w-full" />
+            </Field>
+            <ErrorText text={error} />
+            <button type="submit" disabled={auth.isPending} className="btn-primary w-full py-3">
+              {auth.isPending ? "处理中…" : tab === "login" ? "登录" : "注册并登录"}
+            </button>
+          </form>
+        </div>
+        <aside className="panel spot p-5" aria-label="登录后能做什么">
+          <p className="eyebrow" style={{ color: "var(--accent-hover)" }}>&gt; 登录后解锁</p>
+          <ul className="mt-3 space-y-3">
+            {benefits.map(([title, desc]) => (
+              <li key={title}>
+                <p className="text-sm font-semibold">{title}</p>
+                <p className="mt-0.5 text-[13px] leading-relaxed text-[var(--ink-subtle)]">{desc}</p>
+              </li>
+            ))}
+          </ul>
+        </aside>
+      </div>
     </div>
   );
 }
-
 /* ---------- 知识点编辑器（管理员） ---------- */
 export interface KpFormValues {
   moduleId: number; question: string; answer: string; detail: string;

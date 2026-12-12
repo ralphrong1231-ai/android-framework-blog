@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -19,9 +19,14 @@ import {
 } from "./data/knowledge";
 import {
   AccountPage, ArticleEditor, ArticlePage, ArticleRow, ArticlesPage, AboutPage,
-  CategoriesPage, DeepView, KpEditor, PROFILE, ProfileMetaChips, SkillChips, fmtDate,
+  AvatarBadge, CategoriesPage, DeepView, KpEditor, PROFILE, ProfileMetaChips, SkillChips,
+  displayName, fmtDate,
   type Article, type ArticleFormValues, type BlogUser, type KpFormValues,
 } from "./blog";
+import {
+  NoteEditor, PersonalCenter, streakOf, todayStr,
+  type HistoryItem, type NoteItem, type WrongItem,
+} from "./personal";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -376,6 +381,7 @@ const NAV_ITEMS: { kind: View["kind"]; label: string; icon: string }[] = [
   { kind: "projects", label: "项目经验库", icon: I.folder },
   { kind: "mock", label: "面试模拟", icon: I.chat },
   { kind: "appendix", label: "附录与速查", icon: I.book },
+  { kind: "account", label: "错题本 · 个人中心", icon: I.star },
 ];
 
 export function App({ blog = false }: { blog?: boolean }) {
@@ -394,6 +400,9 @@ export function App({ blog = false }: { blog?: boolean }) {
   const isAdmin = user?.role === "admin";
   const articles: Article[] = blogData.data?.articles ?? [];
   const favorites: string[] = blogData.data?.favorites ?? [];
+  const likeCounts = blogData.data?.likeCounts ?? {};
+  const commentCounts = blogData.data?.commentCounts ?? {};
+  const likedArticleIds = blogData.data?.likedArticleIds ?? [];
   useMemo(() => {
     rebuildKnowledge(blogData.data?.kpOverrides ?? []);
   }, [blogData.data]);
@@ -429,6 +438,36 @@ export function App({ blog = false }: { blog?: boolean }) {
       saveLocal("fw-last", { moduleId: view.moduleId, index: view.index });
     }
   }, [view]);
+  // 登录用户打开文章/知识点时记录最近阅读（继续学习 + 自动打卡），同一条不重复记。
+  const lastRecorded = useRef("");
+  useEffect(() => {
+    if (mirror || !user) return;
+    let payload: Parameters<typeof recordReading.mutate>[0] | null = null;
+    if (view.kind === "article") {
+      const article = articles.find((a) => a.id === view.id);
+      if (article) {
+        payload = {
+          itemKey: `article-${article.id}`, kind: "article",
+          title: article.title, articleId: article.id,
+        };
+      }
+    } else if (view.kind === "kp" || view.kind === "flash") {
+      const ref = kpAt(view.moduleId, view.index);
+      if (ref) {
+        payload = {
+          itemKey: ref.id, kind: "kp", title: ref.kp[0],
+          moduleId: view.moduleId, kpIndex: view.index,
+        };
+      }
+    }
+    if (!payload) return;
+    const stamp = `${user.id}:${payload.itemKey}`;
+    if (lastRecorded.current === stamp) return;
+    lastRecorded.current = stamp;
+    recordReading.mutate(payload);
+    // recordReading/articles 变化不重复触发，只跟页面与登录用户走
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, user?.id, mirror]);
   // 卡片聚光：指针位置写进 .spot 的 CSS 变量（委托监听，零重渲染）
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
@@ -449,7 +488,7 @@ export function App({ blog = false }: { blog?: boolean }) {
 
   const setProgress = useMutation({
     mutationFn: (args: { key: string; done: boolean }) =>
-      api.setProgress({ ...args, token: token || undefined }),
+      api.setProgress({ ...args, token: token || undefined, today: todayStr() }),
     onMutate: async (args) => {
       await queryClient.cancelQueries({ queryKey: ["state", token] });
       const prev = queryClient.getQueryData<State>(["state", token]);
@@ -469,7 +508,7 @@ export function App({ blog = false }: { blog?: boolean }) {
 
   const setProgressBulk = useMutation({
     mutationFn: (args: { keys: string[]; done: boolean }) =>
-      api.setProgressBulk({ ...args, token: token || undefined }),
+      api.setProgressBulk({ ...args, token: token || undefined, today: todayStr() }),
     onMutate: async (args) => {
       await queryClient.cancelQueries({ queryKey: ["state", token] });
       const prev = queryClient.getQueryData<State>(["state", token]);
@@ -547,6 +586,32 @@ export function App({ blog = false }: { blog?: boolean }) {
     if (!user) { go({ kind: "account" }); return; }
     toggleFav.mutate(itemKey);
   };
+  const toggleLike = useMutation({
+    mutationFn: (articleId: number) => api.toggleLike({ token, articleId }),
+    onSuccess: invalidateBlog,
+  });
+  const onToggleLike = (articleId: number) => {
+    if (mirror) return;
+    if (!user) { go({ kind: "account" }); return; }
+    toggleLike.mutate(articleId);
+  };
+  const markWrong = useMutation({
+    mutationFn: (args: { kpKey: string; moduleId: number }) =>
+      api.markWrong({ token, ...args, today: todayStr() }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["state"] }),
+  });
+  const markMastered = useMutation({
+    mutationFn: (kpKey: string) => api.markMastered({ token, kpKey }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["state"] }),
+  });
+  const wrongKeys = new Set((state.data?.wrongBook ?? []).map((w) => w.kpKey));
+  const recordReading = useMutation({
+    mutationFn: (args: {
+      itemKey: string; kind: "article" | "kp"; title: string;
+      moduleId?: number; kpIndex?: number; articleId?: number;
+    }) => api.recordReading({ token, ...args, today: todayStr() }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["state"] }),
+  });
   const openKpEditor = (refKp: KpRef | null, moduleId: number) => {
     setEditError("");
     if (refKp) {
@@ -587,6 +652,49 @@ export function App({ blog = false }: { blog?: boolean }) {
       setView({ kind: "kp", moduleId: view.moduleId, index: view.index });
     }
   };
+
+  /* 个人中心数据：把服务端笔记/错题/历史解析成可展示、可跳转的条目 */
+  const noteItems: NoteItem[] = (state.data?.notes ?? []).map((n) => {
+    const ref = ALL_KP.find((r) => r.id === n.kpKey);
+    return {
+      kpKey: n.kpKey, moduleId: n.moduleId, body: n.body, updatedAt: n.updatedAt,
+      question: ref?.kp[0] ?? "（知识点已删除）",
+      sub: `专栏 · 模块 ${n.moduleId} ${moduleTitle(n.moduleId)}`,
+      onOpen: () => { if (ref) goKp(ref.moduleId, ref.index); },
+    };
+  });
+  const wrongItems: WrongItem[] = (state.data?.wrongBook ?? []).map((w) => {
+    const ref = ALL_KP.find((r) => r.id === w.kpKey);
+    const real = ref ? undefined : QUESTIONS.find((q) => q.id === w.kpKey);
+    return {
+      key: w.kpKey, moduleId: w.moduleId, wrongCount: w.wrongCount, lastWrongAt: w.lastWrongAt,
+      question: ref?.kp[0] ?? real?.question ?? "（题目已删除）",
+      answer: ref?.kp[1] ?? (real ? `${real.notes}${real.pitfalls.length ? `\n失分提醒：${real.pitfalls.join("、")}` : ""}` : ""),
+      keywords: ref?.kp[3] ?? "",
+      sub: real
+        ? `真题 · ${real.session} · 模块 ${w.moduleId} ${moduleTitle(w.moduleId)}`
+        : `专栏 · 模块 ${w.moduleId} ${moduleTitle(w.moduleId)}`,
+      onOpen: () => {
+        if (ref) goKp(ref.moduleId, ref.index);
+        else if (real) {
+          setBankModule(0);
+          setBankSession("全部");
+          setExpandedQuestion(real.id);
+          go({ kind: "bank" });
+        }
+      },
+    };
+  });
+  const historyItems: HistoryItem[] = (state.data?.history ?? []).map((h) => ({
+    itemKey: h.itemKey, kind: h.kind, title: h.title, updatedAt: h.updatedAt,
+    sub: h.kind === "article"
+      ? "博客文章"
+      : `专栏 · 模块 ${h.moduleId ?? "-"} ${h.moduleId ? moduleTitle(h.moduleId) : ""}`,
+    onOpen: () => {
+      if (h.kind === "article" && h.articleId) go({ kind: "article", id: h.articleId });
+      else if (h.moduleId && h.kpIndex !== null) goKp(h.moduleId, h.kpIndex);
+    },
+  }));
 
   const activeModuleId =
     view.kind === "module" ? view.id : view.kind === "kp" || view.kind === "flash" ? view.moduleId : null;
@@ -681,12 +789,17 @@ export function App({ blog = false }: { blog?: boolean }) {
             )}
             {!mirror && (
               <button type="button" onClick={() => go({ kind: "account" })}
-                aria-label={user ? `账号 ${user.username}` : "登录或注册"}
+                aria-label={user ? `个人中心 ${displayName(user)}` : "登录或注册"}
                 className="btn-secondary flex min-h-0 shrink-0 items-center gap-1.5"
-                style={{ padding: "7px 10px" }}>
-                <Icon d={I.user} size={16} />
+                style={{ padding: "5px 10px 5px 6px" }}>
+                {user ? (
+                  <AvatarBadge avatar={user.avatar} nickname={user.nickname}
+                    username={user.username} size={24} />
+                ) : (
+                  <Icon d={I.user} size={16} />
+                )}
                 <span className="hidden max-w-[90px] truncate text-[13px] sm:inline">
-                  {user ? user.username : "登录"}
+                  {user ? displayName(user) : "登录"}
                 </span>
               </button>
             )}
@@ -730,6 +843,12 @@ export function App({ blog = false }: { blog?: boolean }) {
               doneKp={doneKp}
               pct={pct}
               mode={mode}
+              user={user}
+              history={historyItems}
+              streak={streakOf(state.data?.checkins ?? [])}
+              wrongCount={wrongItems.length}
+              likeCounts={likeCounts}
+              commentCounts={commentCounts}
               onKp={goKp}
               onNavigate={go}
             />
@@ -739,6 +858,8 @@ export function App({ blog = false }: { blog?: boolean }) {
               articles={articles}
               isAdmin={isAdmin}
               initialFilter={view.filter}
+              likeCounts={likeCounts}
+              commentCounts={commentCounts}
               onOpen={(id) => go({ kind: "article", id })}
               onNew={() => { setEditError(""); go({ kind: "articleEdit", id: null }); }}
             />
@@ -752,6 +873,12 @@ export function App({ blog = false }: { blog?: boolean }) {
                   isAdmin={isAdmin}
                   favorited={favorites.includes(`article-${article.id}`)}
                   onToggleFav={() => onToggleFav(`article-${article.id}`)}
+                  likeCount={likeCounts[String(article.id)] ?? 0}
+                  liked={likedArticleIds.includes(article.id)}
+                  onToggleLike={() => onToggleLike(article.id)}
+                  token={token}
+                  user={user}
+                  onLogin={() => go({ kind: "account" })}
                   onEdit={() => { setEditError(""); go({ kind: "articleEdit", id: article.id }); }}
                   onDelete={() => deleteArticle.mutate(article.id)}
                   onBack={() => go({ kind: "articles", filter: "全部" })}
@@ -778,39 +905,56 @@ export function App({ blog = false }: { blog?: boolean }) {
               onArticles={() => go({ kind: "articles", filter: "全部" })}
               onColumn={() => go({ kind: "column" })} />
           ) : view.kind === "account" ? (
-            <AccountPage
-              user={user}
-              token={token}
-              favorites={favorites.map((key) => {
-                if (key.startsWith("article-")) {
-                  const a = articles.find((x) => `article-${x.id}` === key);
-                  return { key, label: a?.title ?? "（文章已删除）", sub: "博客文章" };
-                }
-                const ref = ALL_KP.find((r) => r.id === key);
-                return {
-                  key, label: ref?.kp[0] ?? "（知识点已删除）",
-                  sub: ref ? `专栏 · 模块 ${ref.moduleId} ${moduleTitle(ref.moduleId)}` : "专栏知识点",
-                };
-              })}
-              onAuthed={(newToken) => {
-                setToken(newToken);
-                saveLocal("fw-token", newToken);
-                invalidateBlog();
-              }}
-              onLogout={async () => {
-                try { await api.logout({ token }); } catch { /* 本地先退出 */ }
-                setToken("");
-                saveLocal("fw-token", "");
-                invalidateBlog();
-              }}
-              onOpenFavorite={(key) => {
-                if (key.startsWith("article-")) go({ kind: "article", id: Number(key.slice(8)) });
-                else {
+            user ? (
+              <PersonalCenter
+                user={user}
+                token={token}
+                favorites={favorites.map((key) => {
+                  if (key.startsWith("article-")) {
+                    const a = articles.find((x) => `article-${x.id}` === key);
+                    return { key, label: a?.title ?? "（文章已删除）", sub: "博客文章" };
+                  }
                   const ref = ALL_KP.find((r) => r.id === key);
-                  if (ref) goKp(ref.moduleId, ref.index);
-                }
-              }}
-            />
+                  return {
+                    key, label: ref?.kp[0] ?? "（知识点已删除）",
+                    sub: ref ? `专栏 · 模块 ${ref.moduleId} ${moduleTitle(ref.moduleId)}` : "专栏知识点",
+                  };
+                })}
+                onOpenFavorite={(key) => {
+                  if (key.startsWith("article-")) go({ kind: "article", id: Number(key.slice(8)) });
+                  else {
+                    const ref = ALL_KP.find((r) => r.id === key);
+                    if (ref) goKp(ref.moduleId, ref.index);
+                  }
+                }}
+                doneKp={doneKp}
+                totalKp={TOTAL_KP}
+                pct={pct}
+                modules={MODULES.map((m) => ({ id: m.id, title: m.title, ...moduleStats(progress, m.id) }))}
+                onModule={(id) => go({ kind: "module", id })}
+                notes={noteItems}
+                wrong={wrongItems}
+                history={historyItems}
+                checkins={state.data?.checkins ?? []}
+                mockRecords={state.data?.mockRecords ?? []}
+                onGoMock={() => go({ kind: "mock" })}
+                onLogout={async () => {
+                  try { await api.logout({ token }); } catch { /* 本地先退出 */ }
+                  setToken("");
+                  saveLocal("fw-token", "");
+                  lastRecorded.current = "";
+                  invalidateBlog();
+                }}
+              />
+            ) : (
+              <AccountPage
+                onAuthed={(newToken) => {
+                  setToken(newToken);
+                  saveLocal("fw-token", newToken);
+                  invalidateBlog();
+                }}
+              />
+            )
           ) : view.kind === "kpEdit" ? (
             isAdmin && editingKp ? (
               <KpEditor
@@ -881,6 +1025,15 @@ export function App({ blog = false }: { blog?: boolean }) {
                 if (ref) deleteKp.mutate({ key: ref.id, moduleId: view.moduleId, isCustom: !!ref.isCustom });
               }}
               onLogin={() => go({ kind: "account" })}
+              user={user}
+              noteBody={(state.data?.notes ?? []).find(
+                (n) => n.kpKey === (kpAt(view.moduleId, view.index)?.id ?? ""))?.body ?? ""}
+              inWrong={wrongKeys.has(kpAt(view.moduleId, view.index)?.id ?? "")}
+              onMarkWrong={() => {
+                const ref = kpAt(view.moduleId, view.index);
+                if (!user) { go({ kind: "account" }); return; }
+                if (ref) markWrong.mutate({ kpKey: ref.id, moduleId: ref.moduleId });
+              }}
               onToggleKp={toggleKp}
               onSetDone={setKpDone}
               onGo={(m, i) => go({ kind: "kp", moduleId: m, index: i })}
@@ -892,6 +1045,17 @@ export function App({ blog = false }: { blog?: boolean }) {
               moduleId={view.moduleId}
               index={view.index}
               progress={progress}
+              user={user}
+              inWrong={wrongKeys.has(kpAt(view.moduleId, view.index)?.id ?? "")}
+              onMarkWrong={() => {
+                const ref = kpAt(view.moduleId, view.index);
+                if (user && ref) markWrong.mutate({ kpKey: ref.id, moduleId: ref.moduleId });
+              }}
+              onRemembered={() => {
+                const ref = kpAt(view.moduleId, view.index);
+                if (user && ref && wrongKeys.has(ref.id)) markMastered.mutate(ref.id);
+              }}
+              onLogin={() => go({ kind: "account" })}
               onSetDone={setKpDone}
               onGo={(m, i) => go({ kind: "flash", moduleId: m, index: i })}
               onModule={(id) => go({ kind: "module", id })}
@@ -901,7 +1065,18 @@ export function App({ blog = false }: { blog?: boolean }) {
               }}
             />
           ) : view.kind === "draw" ? (
-            <Draw onKp={goKp} />
+            <Draw
+              onKp={goKp}
+              user={user}
+              wrongKeys={wrongKeys}
+              onMarkWrong={(kpKey, moduleId) => {
+                if (user) markWrong.mutate({ kpKey, moduleId });
+              }}
+              onMastered={(kpKey) => {
+                if (user && wrongKeys.has(kpKey)) markMastered.mutate(kpKey);
+              }}
+              onLogin={() => go({ kind: "account" })}
+            />
           ) : view.kind === "bank" ? (
             <Bank
               moduleFilter={bankModule}
@@ -916,7 +1091,8 @@ export function App({ blog = false }: { blog?: boolean }) {
             <Projects expanded={expandedProject} setExpanded={setExpandedProject} />
           ) : view.kind === "mock" ? (
             <Mock records={state.data?.mockRecords ?? []} loadError={state.isError}
-              token={token} canEdit={!user || isAdmin} onRetry={() => state.refetch()} />
+              token={token} canEdit={mirror || !!user} loggedIn={!!user} mirror={mirror}
+              onLogin={() => go({ kind: "account" })} onRetry={() => state.refetch()} />
           ) : (
             <Appendix
               progress={progress}
@@ -1079,8 +1255,17 @@ function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, art
             onClick={() => onNavigate({ kind: "account" })}
             className={`row-hover flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium ${view.kind === "account" ? "nav-active" : ""}`}
             style={{ color: view.kind === "account" ? "var(--ink)" : "var(--ink-subtle)" }}>
-            <Icon d={I.user} size={17} />
-            {user ? `${user.username}${user.role === "admin" ? " · 管理员" : ""}` : "登录 / 注册"}
+            {user ? (
+              <AvatarBadge avatar={user.avatar} nickname={user.nickname}
+                username={user.username} size={22} />
+            ) : (
+              <Icon d={I.user} size={17} />
+            )}
+            <span className="min-w-0 truncate">
+              {user
+                ? `${displayName(user)}${user.role === "admin" ? " · 管理员" : " · 个人中心"}`
+                : "登录 / 注册"}
+            </span>
           </button>
         )}
       </nav>
@@ -1127,7 +1312,7 @@ function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, art
             <div className="mt-2"><ProgressBar pct={pct} /></div>
           </div>
           <nav aria-label="专栏工具" className="space-y-0.5 px-2">
-            {NAV_ITEMS.map((item) => {
+            {NAV_ITEMS.filter((item) => !(blog && item.kind === "account")).map((item) => {
               const active = view.kind === item.kind;
               return (
                 <button key={item.kind} type="button" aria-pressed={active}
@@ -1192,13 +1377,20 @@ function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, art
 
 /* ---------- 博客首页 ---------- */
 
-function BlogHome({ mirror, articles, progress, doneKp, pct, mode, onKp, onNavigate }: {
+function BlogHome({ mirror, articles, progress, doneKp, pct, mode, user, history, streak,
+  wrongCount, likeCounts, commentCounts, onKp, onNavigate }: {
   mirror?: boolean;
   articles: Article[];
   progress: Progress;
   doneKp: number;
   pct: number;
   mode: Mode;
+  user: BlogUser | null;
+  history: HistoryItem[];
+  streak: number;
+  wrongCount: number;
+  likeCounts: Record<string, number>;
+  commentCounts: Record<string, number>;
   onKp: (m: number, i: number) => void;
   onNavigate: (v: View) => void;
 }) {
@@ -1295,6 +1487,60 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, onKp, onNavig
         </div>
       </section>
 
+      {/* 登录用户：继续学习；未登录：登录解锁引导（不打扰浏览） */}
+      {!mirror && user && (
+        <section aria-label="继续学习" className="panel spot reveal mt-6 p-5 sm:p-6"
+          style={{ borderRadius: 16 }}>
+          <div className="flex flex-wrap items-center gap-4">
+            <AvatarBadge avatar={user.avatar} nickname={user.nickname}
+              username={user.username} size={48} />
+            <div className="min-w-[220px] flex-1">
+              <p className="eyebrow" style={{ color: "var(--accent-hover)" }}>
+                &gt; {displayName(user)} · {streak > 0 ? `连续打卡 ${streak} 天` : "今天还没打卡"}
+                {wrongCount > 0 ? ` · 错题本 ${wrongCount} 题待复习` : ""}
+              </p>
+              {history[0] ? (
+                <>
+                  <p className="mt-1.5 text-[15px] leading-relaxed">
+                    <span className="text-[var(--ink-subtle)]">上次{history[0].kind === "article" ? "读到" : "学到"}：</span>
+                    {history[0].title}
+                  </p>
+                  <p className="mt-0.5 text-[13px] text-[var(--ink-tertiary)]">{history[0].sub}</p>
+                </>
+              ) : (
+                <p className="mt-1.5 text-[15px] leading-relaxed">
+                  还没有阅读记录，打开任意文章或知识点，这里就能一键续上。
+                </p>
+              )}
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              {history[0] && (
+                <button type="button" className="btn-primary px-5" onClick={history[0].onOpen}>
+                  继续{history[0].kind === "article" ? "阅读" : "学习"} →
+                </button>
+              )}
+              <button type="button" className="btn-secondary"
+                onClick={() => onNavigate({ kind: "account" })}>
+                个人中心
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+      {!mirror && !user && (
+        <section aria-label="登录解锁" className="panel spot reveal mt-6 flex flex-wrap items-center gap-3 p-5"
+          style={{ borderRadius: 16 }}>
+          <p className="min-w-[240px] flex-1 text-sm leading-[1.8] text-[var(--ink-muted)]">
+            <span className="font-semibold text-[var(--ink)]">注册一个账号，博客就不只是能看了：</span>
+            点赞评论、私人笔记、错题本、学习打卡，进度跟账号云同步，换设备登录还在。
+          </p>
+          <button type="button" className="btn-primary shrink-0 px-5"
+            onClick={() => onNavigate({ kind: "account" })}>
+            登录 / 注册
+          </button>
+        </section>
+      )}
+
       {/* 博客主题跑马灯 */}
       <div className="marquee mt-6" aria-hidden="true">
         <div className="marquee-track">
@@ -1338,8 +1584,15 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, onKp, onNavig
                   {a.summary}
                 </span>
               )}
-              <span className="mt-3 flex flex-wrap gap-2 text-xs" style={{ color: "var(--accent-hover)" }}>
+              <span className="mt-3 flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--accent-hover)" }}>
                 {a.tags.slice(0, 3).map((t) => <span key={t}>#{t}</span>)}
+                {((likeCounts[String(a.id)] ?? 0) > 0 || (commentCounts[String(a.id)] ?? 0) > 0) && (
+                  <span className="mono ml-auto text-[var(--ink-subtle)]">
+                    {(likeCounts[String(a.id)] ?? 0) > 0 ? `♥ ${likeCounts[String(a.id)]}` : ""}
+                    {(likeCounts[String(a.id)] ?? 0) > 0 && (commentCounts[String(a.id)] ?? 0) > 0 ? " · " : ""}
+                    {(commentCounts[String(a.id)] ?? 0) > 0 ? `评论 ${commentCounts[String(a.id)]}` : ""}
+                  </span>
+                )}
               </span>
             </button>
           ))}
@@ -1474,7 +1727,7 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, onKp, onNavig
 
 /* ---------- 专栏首页 ---------- */
 
-function Home({ progress, doneKp, pct, mode, onKp, onModule, onNavigate }: {
+function Home({ blog, progress, doneKp, pct, mode, onKp, onModule, onNavigate }: {
   blog?: boolean;
   progress: Progress;
   doneKp: number;
@@ -1595,6 +1848,9 @@ function Home({ progress, doneKp, pct, mode, onKp, onModule, onNavigate }: {
             { view: { kind: "projects" } as View, icon: I.folder, title: "项目经验库", desc: `${PROJECTS.length} 张真实项目卡：背景、难点、方案、预判追问` },
             { view: { kind: "mock" } as View, icon: I.chat, title: "面试模拟", desc: "四种场次计划与每场得分、复盘记录" },
             { view: { kind: "bank" } as View, icon: I.list, title: "77 道真题题库", desc: "三场真实面试提取，标注失分点" },
+            ...(!blog
+              ? [{ view: { kind: "account" } as View, icon: I.star, title: "错题本 · 个人中心", desc: "没记住的题、私人笔记、打卡与进度，登录后跟账号同步" }]
+              : []),
           ].map((item) => (
             <button key={item.title} type="button" onClick={() => onNavigate(item.view)}
               className="row-hover flex w-full items-center gap-3.5 px-4 py-3.5 text-left"
@@ -1857,7 +2113,7 @@ function ReadingBar({ children }: { children: ReactNode }) {
 }
 
 function KpPage({ moduleId, index, progress, mode, onModeChange, token, mirror, isAdmin,
-  favorited, onToggleFav, onEdit, onDelete, onLogin,
+  favorited, onToggleFav, onEdit, onDelete, onLogin, user, noteBody, inWrong, onMarkWrong,
   onToggleKp, onSetDone, onGo, onModule }: {
   moduleId: number;
   index: number;
@@ -1872,6 +2128,10 @@ function KpPage({ moduleId, index, progress, mode, onModeChange, token, mirror, 
   onEdit: () => void;
   onDelete: () => void;
   onLogin: () => void;
+  user: BlogUser | null;
+  noteBody: string;
+  inWrong: boolean;
+  onMarkWrong: () => void;
   onToggleKp: (m: number, i: number) => void;
   onSetDone: (m: number, i: number, done: boolean) => void;
   onGo: (m: number, i: number) => void;
@@ -1933,6 +2193,12 @@ function KpPage({ moduleId, index, progress, mode, onModeChange, token, mirror, 
             {favorited ? "★ 已收藏" : "☆ 收藏"}
           </button>
         )}
+        {!mirror && (
+          <button type="button" onClick={onMarkWrong} className="btn-secondary"
+            style={inWrong ? { color: "var(--danger)", borderColor: "var(--danger)" } : undefined}>
+            {inWrong ? "已在错题本" : "没记住，进错题本"}
+          </button>
+        )}
         {isAdmin && <button type="button" onClick={onEdit} className="btn-secondary">编辑知识点</button>}
         {isAdmin && !confirmDelete && (
           <button type="button" onClick={() => setConfirmDelete(true)} className="btn-secondary"
@@ -1955,6 +2221,12 @@ function KpPage({ moduleId, index, progress, mode, onModeChange, token, mirror, 
           <KpContent refKp={refKp} />
         )}
       </div>
+
+      {!mirror && (
+        <NoteEditor key={refKp.id}
+          token={token} kpKey={refKp.id} moduleId={moduleId}
+          initialBody={noteBody} user={user} onLogin={onLogin} />
+      )}
 
       {next && (
         <button type="button"
@@ -2006,10 +2278,16 @@ function KpPage({ moduleId, index, progress, mode, onModeChange, token, mirror, 
 
 /* ---------- 精简版闪卡 ---------- */
 
-function FlashPage({ moduleId, index, progress, onSetDone, onGo, onModule, onRead }: {
+function FlashPage({ moduleId, index, progress, user, inWrong, onMarkWrong, onRemembered,
+  onLogin, onSetDone, onGo, onModule, onRead }: {
   moduleId: number;
   index: number;
   progress: Progress;
+  user: BlogUser | null;
+  inWrong: boolean;
+  onMarkWrong: () => void;
+  onRemembered: () => void;
+  onLogin: () => void;
   onSetDone: (m: number, i: number, done: boolean) => void;
   onGo: (m: number, i: number) => void;
   onModule: (id: number) => void;
@@ -2041,7 +2319,12 @@ function FlashPage({ moduleId, index, progress, onSetDone, onGo, onModule, onRea
   const [, answer, , keywords, extra] = refKp.kp;
 
   const advance = (markDone: boolean) => {
-    if (markDone) onSetDone(moduleId, index, true);
+    if (markDone) {
+      onSetDone(moduleId, index, true);
+      onRemembered(); // 在错题本里的，记住了就移出
+    } else {
+      onMarkWrong(); // 没记住自动进错题本（登录用户）
+    }
     if (next) onGo(next.moduleId, next.index);
     else setFlipped(false);
   };
@@ -2106,14 +2389,22 @@ function FlashPage({ moduleId, index, progress, onSetDone, onGo, onModule, onRea
       </button>
 
       <div className="mt-4 flex flex-wrap gap-2">
-        <button type="button" className="btn-secondary flex-1" onClick={() => advance(false)}>
-          还不熟，下一张
+        <button type="button" className="btn-secondary flex-1" onClick={() => advance(false)}
+          style={inWrong ? { color: "var(--danger)", borderColor: "var(--danger)" } : undefined}>
+          {user ? (inWrong ? "还没记住（已在错题本）" : "没记住，进错题本") : "还不熟，下一张"}
         </button>
         <button type="button" className="btn-primary flex flex-1 items-center justify-center gap-1.5"
           onClick={() => advance(true)}>
           <Icon d={I.check} size={15} /> 记住了，打勾
         </button>
       </div>
+      {!user && (
+        <p className="mt-2 text-center text-[13px] text-[var(--ink-tertiary)]">
+          <button type="button" onClick={onLogin} className="min-h-0 font-medium"
+            style={{ color: "var(--accent-hover)" }}>登录</button>
+          后「没记住」的题会自动进错题本，进度跟账号同步。
+        </p>
+      )}
       <button type="button" onClick={() => onRead(moduleId, index)}
         className="mt-3 w-full py-1 text-center text-sm font-medium"
         style={{ color: "var(--accent-hover)" }}>
@@ -2310,13 +2601,21 @@ function FilterPills<T extends string>({ label, options, value, onChange }: {
   );
 }
 
-function Draw({ onKp }: { onKp: (m: number, i: number) => void }) {
+function Draw({ onKp, user, wrongKeys, onMarkWrong, onMastered, onLogin }: {
+  onKp: (m: number, i: number) => void;
+  user: BlogUser | null;
+  wrongKeys: Set<string>;
+  onMarkWrong: (kpKey: string, moduleId: number) => void;
+  onMastered: (kpKey: string) => void;
+  onLogin: () => void;
+}) {
   const [source, setSource] = useState<"all" | "real" | "kp">("all");
   const [session, setSession] = useState<string>("全部");
   const [moduleId, setModuleId] = useState<number | 0>(0);
   const [current, setCurrent] = useState<DrawItem | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [drawn, setDrawn] = useState(0);
+  const [judged, setJudged] = useState<"" | "right" | "wrong">("");
 
   const pool = useMemo<DrawItem[]>(() => {
     const real: DrawItem[] =
@@ -2348,7 +2647,22 @@ function Draw({ onKp }: { onKp: (m: number, i: number) => void }) {
     }
     setCurrent(next ?? null);
     setRevealed(false);
+    setJudged("");
     setDrawn((d) => d + 1);
+  };
+
+  const currentKey = current
+    ? current.kind === "real" ? current.q.id : current.ref.id
+    : "";
+  const currentModule = current
+    ? current.kind === "real" ? current.q.moduleId : current.ref.moduleId
+    : 0;
+  const judge = (right: boolean) => {
+    if (!current || judged) return;
+    if (!user) { onLogin(); return; }
+    if (right) onMastered(currentKey);
+    else onMarkWrong(currentKey, currentModule);
+    setJudged(right ? "right" : "wrong");
   };
 
   return (
@@ -2443,6 +2757,40 @@ function Draw({ onKp }: { onKp: (m: number, i: number) => void }) {
               <button type="button" onClick={() => setRevealed(true)} className="btn-secondary mt-6 w-full py-3">
                 我答完了，展开答案
               </button>
+            )}
+            {revealed && (
+              <div className="mt-6">
+                {judged === "" ? (
+                  <>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => judge(false)}
+                        className="btn-secondary flex-1 py-3"
+                        style={wrongKeys.has(currentKey)
+                          ? { color: "var(--danger)", borderColor: "var(--danger)" } : undefined}>
+                        {user
+                          ? wrongKeys.has(currentKey) ? "又答错了（已在错题本）" : "答错了 / 没记住，进错题本"
+                          : "答错了 / 没记住"}
+                      </button>
+                      <button type="button" onClick={() => judge(true)}
+                        className="btn-primary flex flex-1 items-center justify-center gap-1.5 py-3">
+                        <Icon d={I.check} size={15} /> 答对了
+                      </button>
+                    </div>
+                    {!user && (
+                      <p className="mt-2 text-center text-[13px] text-[var(--ink-tertiary)]">
+                        登录后答错的题会自动进错题本，答对自动移出。
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-center text-sm" role="status"
+                    style={{ color: judged === "right" ? "var(--success)" : "var(--danger)" }}>
+                    {judged === "right"
+                      ? wrongKeys.has(currentKey) ? "答对了，已从错题本移出 ✓" : "答对了 ✓"
+                      : "已加入错题本，去个人中心反复复习。"}
+                  </p>
+                )}
+              </div>
             )}
           </article>
           <button type="button" onClick={draw} className="btn-primary mt-3 w-full py-3.5 text-base">
@@ -2663,17 +3011,18 @@ function Projects({ expanded, setExpanded }: {
 
 type MockRecord = State["mockRecords"][number];
 
-function Mock({ records, loadError, token, canEdit, onRetry }: {
+function Mock({ records, loadError, token, canEdit, loggedIn, onLogin, onRetry }: {
   records: MockRecord[];
   loadError: boolean;
   token: string;
   canEdit: boolean;
+  loggedIn: boolean;
+  mirror?: boolean;
+  onLogin: () => void;
   onRetry: () => void;
 }) {
   const queryClient = useQueryClient();
-  const today = new Date();
-  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
-  const [date, setDate] = useState(todayStr);
+  const [date, setDate] = useState(todayStr());
   const [sessionType, setSessionType] = useState(MOCK_PLAN.sessions[0]?.type ?? "基础场");
   const [score, setScore] = useState("");
   const [notes, setNotes] = useState("");
@@ -2688,6 +3037,7 @@ function Mock({ records, loadError, token, canEdit, onRetry }: {
         sessionType,
         score: score.trim() === "" ? null : Number(score),
         notes: notes.trim(),
+        today: todayStr(),
       }),
     onSuccess: () => {
       setScore("");
@@ -2766,8 +3116,19 @@ function Mock({ records, loadError, token, canEdit, onRetry }: {
       )}
 
       {!canEdit && (
-        <p className="panel p-4 text-sm text-[var(--ink-subtle)]">
-          模拟记录是站长的复盘，普通用户可查看；添加记录请用管理员账号登录。
+        <div className="panel flex flex-wrap items-center gap-3 p-4">
+          <p className="min-w-[220px] flex-1 text-sm text-[var(--ink-subtle)]">
+            登录后可以记录自己的模拟面试（得分、复盘要点），跟账号同步，也会出现在个人中心。
+            下面是站长的模拟记录，可参考节奏。
+          </p>
+          <button type="button" onClick={onLogin} className="btn-primary shrink-0 px-5">
+            登录 / 注册
+          </button>
+        </div>
+      )}
+      {canEdit && loggedIn && (
+        <p className="mb-3 text-sm text-[var(--ink-subtle)]">
+          这是你的模拟记录，跟账号同步，个人中心也能看到。
         </p>
       )}
       {canEdit && (
