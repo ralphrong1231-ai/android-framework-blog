@@ -19,7 +19,7 @@ import {
 } from "./data/knowledge";
 import {
   AccountPage, ArticleEditor, ArticlePage, ArticleRow, ArticlesPage, AboutPage,
-  CategoriesPage, DeepView, KpEditor,
+  CategoriesPage, DeepView, KpEditor, fmtDate,
   type Article, type ArticleFormValues, type BlogUser, type KpFormValues,
 } from "./blog";
 
@@ -153,8 +153,8 @@ function ProgressBar({ pct, height = 4 }: { pct: number; height?: number }) {
   return (
     <div className="overflow-hidden rounded-full" style={{ height, background: "var(--surface3)" }}
       role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-      <div className="h-full rounded-full transition-all duration-300"
-        style={{ width: `${pct}%`, background: pct >= 100 ? "var(--success)" : "var(--accent)" }} />
+      <div className={`progress-fill h-full rounded-full ${pct >= 100 ? "done" : ""}`}
+        style={{ width: `${pct}%` }} />
     </div>
   );
 }
@@ -172,6 +172,7 @@ function CheckCircle({ done, label, onClick, size = 22 }: {
         width: size, height: size,
         borderColor: done ? "var(--success)" : "var(--hairline-strong)",
         background: done ? "var(--success)" : "transparent",
+        boxShadow: done ? "0 0 12px -2px var(--success)" : "none",
         color: "#fff",
       }}>
       {done && <Icon d={I.check} size={size - 9} />}
@@ -182,11 +183,57 @@ function CheckCircle({ done, label, onClick, size = 22 }: {
 function PageTitle({ eyebrow, title, desc }: { eyebrow?: string; title: string; desc?: string }) {
   return (
     <div className="mb-6">
-      {eyebrow && <p className="eyebrow mb-1.5">{eyebrow}</p>}
+      {eyebrow && (
+        <p className="eyebrow mb-1.5">
+          <span style={{ color: "var(--accent)" }}>&gt; </span>{eyebrow}
+        </p>
+      )}
       <h1 className="display-tight text-[28px] leading-[1.25]">{title}</h1>
-      {desc && <p className="mt-2 max-w-[640px] text-sm leading-relaxed text-[var(--ink-subtle)]">{desc}</p>}
+      <div className="title-bar mt-3" aria-hidden="true" />
+      {desc && <p className="mt-3 max-w-[640px] text-sm leading-relaxed text-[var(--ink-subtle)]">{desc}</p>}
     </div>
   );
+}
+
+/* 数字滚动：进入页面时从 0 滚到目标值（reduced-motion 时直接显示） */
+function CountUp({ value, suffix = "" }: { value: number; suffix?: string }) {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setShown(value);
+      return;
+    }
+    let raf = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / 1100);
+      setShown(Math.round(value * (1 - Math.pow(1 - t, 3))));
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return <>{shown}{suffix}</>;
+}
+
+/* 命令行打字机 */
+function Typewriter({ text }: { text: string }) {
+  const [shown, setShown] = useState("");
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setShown(text);
+      return;
+    }
+    setShown("");
+    let i = 0;
+    const timer = window.setInterval(() => {
+      i += 1;
+      setShown(text.slice(0, i));
+      if (i >= text.length) window.clearInterval(timer);
+    }, 42);
+    return () => window.clearInterval(timer);
+  }, [text]);
+  return <span className="type-caret">{shown}</span>;
 }
 
 /* 讲解富文本：源码路径/命令用等宽，①②③ 步骤拆成编号列表 */
@@ -265,7 +312,7 @@ function KpContent({ refKp }: { refKp: KpRef }) {
   const [, answer, detail, keywords, extra] = refKp.kp;
   return (
     <div>
-      <section aria-label="答案" className="panel p-5">
+      <section aria-label="答案" className="panel answer-panel spot p-5">
         <p className="eyebrow mb-2" style={{ color: "var(--accent-hover)" }}>答案 · 先说结论</p>
         <p className="text-[17px] leading-[1.8]" style={{ color: "var(--ink)" }}>
           <RichInline text={answer} />
@@ -283,7 +330,7 @@ function KpContent({ refKp }: { refKp: KpRef }) {
       </section>
 
       {extra && (
-        <section aria-label="易错点与追问" className="panel mt-8 p-5">
+        <section aria-label="易错点与追问" className="panel reveal mt-8 p-5">
           <p className="eyebrow mb-2">
             {extra.includes("真题") ? "真题 · 失分提醒" : "易错点 / 追问"}
           </p>
@@ -382,6 +429,18 @@ export function App({ blog = false }: { blog?: boolean }) {
       saveLocal("fw-last", { moduleId: view.moduleId, index: view.index });
     }
   }, [view]);
+  // 卡片聚光：指针位置写进 .spot 的 CSS 变量（委托监听，零重渲染）
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>(".spot");
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      el.style.setProperty("--mx", `${e.clientX - r.left}px`);
+      el.style.setProperty("--my", `${e.clientY - r.top}px`);
+    };
+    window.addEventListener("pointermove", onMove, { passive: true });
+    return () => window.removeEventListener("pointermove", onMove);
+  }, []);
 
   const progress = state.data?.progress ?? {};
   const doneKp = ALL_KP.filter((r) => kpDone(progress, r.moduleId, r.index)).length;
@@ -532,6 +591,15 @@ export function App({ blog = false }: { blog?: boolean }) {
   const activeModuleId =
     view.kind === "module" ? view.id : view.kind === "kp" || view.kind === "flash" ? view.moduleId : null;
   const inReading = view.kind === "kp" || view.kind === "flash";
+  const inColumn = ["column", "module", "kp", "flash", "kpEdit", "draw", "bank", "projects", "mock", "appendix"]
+    .includes(view.kind);
+  const pageKey = searching
+    ? "search"
+    : view.kind === "module" ? `module-${view.id}`
+    : view.kind === "kp" || view.kind === "flash" ? `${view.kind}-${view.moduleId}-${view.index}`
+    : view.kind === "article" ? `article-${view.id}`
+    : view.kind === "articleEdit" ? `articleEdit-${view.id ?? "new"}`
+    : view.kind;
 
   const sidebar = (
     <Sidebar
@@ -541,6 +609,7 @@ export function App({ blog = false }: { blog?: boolean }) {
       activeModuleId={activeModuleId}
       user={user}
       articleCount={articles.length}
+      articles={articles}
       onNavigate={go}
     />
   );
@@ -548,17 +617,17 @@ export function App({ blog = false }: { blog?: boolean }) {
   return (
     <div data-theme={theme} className="min-h-screen text-[var(--ink)]" style={{ background: "var(--canvas)" }}>
       {/* 桌面左侧栏 */}
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-[288px] flex-col lg:flex"
+      <aside className="glass fixed inset-y-0 left-0 z-30 hidden w-[288px] flex-col lg:flex"
         style={{ background: "var(--surface1)", borderRight: "1px solid var(--hairline)" }}>
         {sidebar}
       </aside>
 
       {/* 手机抽屉 */}
       {drawer && (
-        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-label="学习目录">
-          <button type="button" aria-label="关闭目录" className="absolute inset-0 h-full w-full"
+        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-label="博客导航">
+          <button type="button" aria-label="关闭导航" className="absolute inset-0 h-full w-full"
             style={{ background: "var(--overlay)" }} onClick={() => setDrawer(false)} />
-          <aside className="absolute inset-y-0 left-0 flex w-[300px] max-w-[86vw] flex-col fade-in"
+          <aside className="glass absolute inset-y-0 left-0 flex w-[300px] max-w-[86vw] flex-col fade-in"
             style={{ background: "var(--surface1)", borderRight: "1px solid var(--hairline)" }}>
             {sidebar}
           </aside>
@@ -567,10 +636,10 @@ export function App({ blog = false }: { blog?: boolean }) {
 
       <div className="lg:pl-[288px]">
         {/* 顶栏 */}
-        <header className="sticky top-0 z-20 pt-safe"
+        <header className="glass sticky top-0 z-20 pt-safe"
           style={{ background: "var(--canvas)", borderBottom: "1px solid var(--hairline)" }}>
           <div className="mx-auto flex h-14 w-full max-w-[920px] items-center gap-2 px-4 sm:gap-3 sm:px-6">
-            <button type="button" aria-label="打开学习目录" onClick={() => setDrawer(true)}
+            <button type="button" aria-label="打开博客导航" onClick={() => setDrawer(true)}
               className="btn-secondary flex min-h-0 items-center justify-center lg:hidden" style={{ padding: 8 }}>
               <Icon d={I.menu} />
             </button>
@@ -579,10 +648,10 @@ export function App({ blog = false }: { blog?: boolean }) {
                 <Icon d={I.search} size={16} />
               </span>
               <input
-                aria-label="搜索知识点、真题、项目、文章"
+                aria-label="搜索文章、知识点、真题、项目"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索：Binder、死锁、SELinux…"
+                placeholder="搜索文章、知识点：SELinux、死锁…"
                 className="input w-full pl-9 pr-8"
                 style={{ minHeight: 38 }}
               />
@@ -593,7 +662,8 @@ export function App({ blog = false }: { blog?: boolean }) {
                 </button>
               )}
             </div>
-            <div className="flex shrink-0 items-center rounded-full p-0.5" role="group" aria-label="版本切换"
+            {inColumn && (
+            <div className="flex shrink-0 items-center rounded-full p-0.5" role="group" aria-label="专栏版本切换"
               style={{ background: "var(--surface1)", border: "1px solid var(--hairline)" }}>
               {([["condensed", "精简"], ["full", "全面"], ["deep", "详解"]] as [Mode, string][]).map(([value, label]) => (
                 <button key={value} type="button" aria-pressed={mode === value}
@@ -601,13 +671,14 @@ export function App({ blog = false }: { blog?: boolean }) {
                   className="min-h-0 rounded-full px-2.5 py-1.5 text-[13px] font-medium sm:px-3.5"
                   style={
                     mode === value
-                      ? { background: "var(--surface3)", color: "var(--ink)" }
+                      ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", fontWeight: 650 }
                       : { color: "var(--ink-subtle)" }
                   }>
                   {label}
                 </button>
               ))}
             </div>
+            )}
             {!mirror && (
               <button type="button" onClick={() => go({ kind: "account" })}
                 aria-label={user ? `账号 ${user.username}` : "登录或注册"}
@@ -629,6 +700,7 @@ export function App({ blog = false }: { blog?: boolean }) {
         </header>
 
         <main className={`mx-auto w-full max-w-[920px] px-4 pt-6 sm:px-6 sm:pt-8 ${inReading ? "pb-32" : "pb-28 lg:pb-16"}`}>
+          <div key={pageKey} className={inReading ? "fade-soft" : "fade-in"}>
           {state.isPending ? (
             <p className="py-20 text-center text-sm text-[var(--ink-subtle)]">加载中…</p>
           ) : searching ? (
@@ -867,31 +939,59 @@ export function App({ blog = false }: { blog?: boolean }) {
               </button>
             </p>
           )}
+          </div>
+          <footer className="mt-14 pt-6" style={{ borderTop: "1px solid var(--hairline)" }}>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <span className="mono flex items-center gap-2 text-[13px]">
+                <span className="flex h-6 w-6 items-center justify-center rounded-md text-[10px] font-bold"
+                  style={{ background: "linear-gradient(135deg, var(--accent), var(--accent2))", color: "var(--on-accent)" }}
+                  aria-hidden="true">RA</span>
+                <span className="neon-text font-bold">RalpRong</span>
+                <span className="text-[var(--ink-subtle)]">芮傲的个人博客</span>
+              </span>
+              <nav aria-label="页脚导航" className="ml-auto flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                <button type="button" className="min-h-0 text-[var(--ink-subtle)]"
+                  onClick={() => go({ kind: "articles", filter: "全部" })}>文章</button>
+                <button type="button" className="min-h-0 text-[var(--ink-subtle)]"
+                  onClick={() => go({ kind: "categories" })}>分类 / 标签</button>
+                <button type="button" className="min-h-0 text-[var(--ink-subtle)]"
+                  onClick={() => go({ kind: "column" })}>Framework 专栏</button>
+                <button type="button" className="min-h-0 text-[var(--ink-subtle)]"
+                  onClick={() => go({ kind: "about" })}>关于</button>
+              </nav>
+            </div>
+            <p className="mono mt-3 text-xs text-[var(--ink-tertiary)]">
+              © {new Date().getFullYear()} RalpRong · 芮傲（RA）— 把踩过的坑，写成能复用的答案。
+            </p>
+          </footer>
         </main>
       </div>
 
       {/* 手机底部导航（阅读/闪卡时让位给翻页条） */}
       {!inReading && (
-        <nav aria-label="主要版块" className="fixed inset-x-0 bottom-0 z-20 pb-safe lg:hidden"
+        <nav aria-label="主要版块" className="glass fixed inset-x-0 bottom-0 z-20 pb-safe lg:hidden"
           style={{ background: "var(--surface1)", borderTop: "1px solid var(--hairline)" }}>
           <div className="grid grid-cols-5">
             {([
               { kind: "home", label: "首页", icon: I.home },
               { kind: "articles", label: "文章", icon: I.pen },
+              { kind: "categories", label: "分类", icon: I.tag },
               { kind: "column", label: "专栏", icon: I.layers },
-              { kind: "draw", label: "抽题", icon: I.shuffle },
               mirror
-                ? { kind: "appendix", label: "附录", icon: I.book }
+                ? { kind: "about", label: "关于", icon: I.user }
                 : { kind: "account", label: user ? "我的" : "登录", icon: I.user },
             ] as { kind: View["kind"]; label: string; icon: string }[]).map((item) => {
-              const active = !searching && view.kind === item.kind;
+              const active = !searching && (view.kind === item.kind ||
+                (item.kind === "column" && inColumn) ||
+                (item.kind === "articles" && view.kind === "article"));
               return (
                 <button key={item.kind} type="button" aria-pressed={active}
                   onClick={() => go(item.kind === "articles" ? { kind: "articles", filter: "全部" } : ({ kind: item.kind } as View))}
                   className="relative flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium"
                   style={{ color: active ? "var(--accent-hover)" : "var(--ink-subtle)" }}>
                   {active && (
-                    <span className="absolute inset-x-6 top-0 h-0.5 rounded-full" style={{ background: "var(--accent)" }} />
+                    <span className="absolute inset-x-6 top-0 h-0.5 rounded-full"
+                      style={{ background: "linear-gradient(92deg, var(--accent), var(--accent2))", boxShadow: "0 0 12px var(--glow-cyan)" }} />
                   )}
                   <Icon d={item.icon} size={20} />
                   {item.label}
@@ -905,28 +1005,52 @@ export function App({ blog = false }: { blog?: boolean }) {
   );
 }
 
-function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, onNavigate }: {
+function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, articles, onNavigate }: {
   blog?: boolean;
   view: View;
   progress: Progress;
   activeModuleId: number | null;
   user: BlogUser | null;
   articleCount: number;
+  articles: Article[];
   onNavigate: (v: View) => void;
 }) {
   const doneKp = ALL_KP.filter((r) => kpDone(progress, r.moduleId, r.index)).length;
   const pct = TOTAL_KP ? Math.round((doneKp / TOTAL_KP) * 100) : 0;
+  // 博客为主：只有进入专栏后，侧栏才展开专栏工具与 28 模块目录；
+  // 在博客页面，侧栏是博主、博客导航、分类与一个紧凑的专栏入口。
+  const inColumn = ["column", "module", "kp", "flash", "kpEdit", "draw", "bank", "projects", "mock", "appendix"]
+    .includes(view.kind);
+  const categories = [...articles.reduce((map, a) => {
+    map.set(a.category, (map.get(a.category) ?? 0) + 1);
+    return map;
+  }, new Map<string, number>()).entries()].sort((a, b) => b[1] - a[1]);
   return (
     <>
       <div className="px-4 pt-safe">
         <button type="button" onClick={() => onNavigate({ kind: "home" })}
-          className="block pt-5 text-left" aria-label="Suzuki 的博客首页">
-          <span className="display-tight block text-[19px] leading-snug">Suzuki 的博客</span>
-          <span className="mt-1.5 block text-[13px] leading-relaxed text-[var(--ink-subtle)]">
-            Android 系统工程师 · AOSP / Framework
+          className="block pt-5 text-left" aria-label="RA · RalpRong（芮傲）的博客首页">
+          <span className="mono flex items-center gap-2 text-[13px] tracking-[0.14em]">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg text-[13px] font-bold"
+              style={{
+                background: "linear-gradient(135deg, var(--accent), var(--accent2))",
+                color: "var(--on-accent)", boxShadow: "0 0 16px -2px var(--glow-cyan)",
+              }}
+              aria-hidden="true">RA</span>
+            <span>
+              <span style={{ color: "var(--accent)" }}>&gt;_</span>{" "}
+              <span className="neon-text font-bold">RA.SYS</span>
+              <span className="pulse-dot ml-2 align-middle" aria-hidden="true" />
+            </span>
+          </span>
+          <span className="display-tight mt-2.5 block text-[19px] leading-snug">
+            芮傲 <span className="mono text-[15px] font-semibold">RalpRong</span>
+          </span>
+          <span className="mt-1 block text-[13px] leading-relaxed text-[var(--ink-subtle)]">
+            Android 系统工程师的个人博客
           </span>
           <span className="mt-0.5 block text-[13px] leading-relaxed text-[var(--ink-tertiary)]">
-            {blog ? "GitHub 只读镜像" : "项目实战、故障复盘与面试学习专栏"}
+            {blog ? "GitHub 只读镜像" : "项目实战、故障复盘与系统笔记"}
           </span>
         </button>
       </div>
@@ -934,24 +1058,18 @@ function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, onN
         {BLOG_NAV.map((item) => {
           const active = view.kind === item.kind ||
             (item.kind === "articles" && (view.kind === "article" || view.kind === "articleEdit")) ||
-            (item.kind === "column" && ["module", "kp", "flash", "kpEdit"].includes(view.kind));
+            (item.kind === "column" && inColumn);
           return (
             <button key={item.kind} type="button" aria-pressed={active}
               onClick={() => onNavigate(
                 item.kind === "articles" ? { kind: "articles", filter: "全部" }
                 : ({ kind: item.kind } as View))}
-              className="row-hover flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium"
-              style={{
-                background: active ? "var(--surface3)" : "transparent",
-                color: active ? "var(--ink)" : "var(--ink-subtle)",
-              }}>
+              className={`row-hover flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium ${active ? "nav-active" : ""}`}
+              style={{ color: active ? "var(--ink)" : "var(--ink-subtle)" }}>
               <Icon d={item.icon} size={17} />
               {item.label}
               {item.kind === "articles" && (
                 <span className="mono ml-auto text-xs text-[var(--ink-tertiary)]">{articleCount}</span>
-              )}
-              {item.kind === "column" && (
-                <span className="mono ml-auto text-xs text-[var(--ink-tertiary)]">{TOTAL_KP}</span>
               )}
             </button>
           );
@@ -959,85 +1077,115 @@ function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, onN
         {!blog && (
           <button type="button" aria-pressed={view.kind === "account"}
             onClick={() => onNavigate({ kind: "account" })}
-            className="row-hover flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium"
-            style={{
-              background: view.kind === "account" ? "var(--surface3)" : "transparent",
-              color: view.kind === "account" ? "var(--ink)" : "var(--ink-subtle)",
-            }}>
+            className={`row-hover flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium ${view.kind === "account" ? "nav-active" : ""}`}
+            style={{ color: view.kind === "account" ? "var(--ink)" : "var(--ink-subtle)" }}>
             <Icon d={I.user} size={17} />
             {user ? `${user.username}${user.role === "admin" ? " · 管理员" : ""}` : "登录 / 注册"}
           </button>
         )}
       </nav>
-      <div className="px-4 pb-2 pt-4">
-        <div className="flex items-baseline justify-between">
-          <p className="eyebrow">专栏工具</p>
-          <p className="mono text-xs text-[var(--ink-subtle)]">{doneKp}/{TOTAL_KP} · {pct}%</p>
-        </div>
-        <div className="mt-2"><ProgressBar pct={pct} /></div>
-      </div>
-      <nav aria-label="专栏工具" className="space-y-0.5 px-2">
-        {NAV_ITEMS.map((item) => {
-          const active = view.kind === item.kind;
-          return (
-            <button key={item.kind} type="button" aria-pressed={active}
-              onClick={() => onNavigate({ kind: item.kind } as View)}
-              className="row-hover flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium"
-              style={{
-                background: active ? "var(--surface3)" : "transparent",
-                color: active ? "var(--ink)" : "var(--ink-subtle)",
-              }}>
-              <Icon d={item.icon} size={17} />
-              {item.label}
-              {item.kind === "bank" && <span className="mono ml-auto text-xs text-[var(--ink-tertiary)]">77</span>}
-              {item.kind === "projects" && (
-                <span className="mono ml-auto text-xs text-[var(--ink-tertiary)]">{PROJECTS.length}</span>
-              )}
-            </button>
-          );
-        })}
-      </nav>
-      <div className="thin-scroll mt-4 flex-1 overflow-y-auto px-2 pb-6">
-        {BATCHES.map((b) => (
-          <div key={b.batch} className="mb-4">
-            <p className="eyebrow px-2.5 pb-1.5 pt-1">
-              {b.name}
-            </p>
-            <div className="space-y-0.5">
-              {MODULES.filter((m) => m.batch === b.batch).map((m) => {
-                const stats = moduleStats(progress, m.id);
-                const active = activeModuleId === m.id;
-                const allDone = stats.total > 0 && stats.done === stats.total;
-                return (
-                  <button key={m.id} type="button" aria-current={active ? "page" : undefined}
-                    onClick={() => onNavigate({ kind: "module", id: m.id })}
-                    className="row-hover flex w-full items-center gap-2 rounded-lg px-2.5 py-[7px] text-left"
-                    style={{ background: active ? "var(--surface3)" : "transparent" }}>
-                    <span className="mono w-6 shrink-0 text-xs"
-                      style={{ color: active ? "var(--accent-hover)" : "var(--ink-tertiary)" }}>
-                      {String(m.id).padStart(2, "0")}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-sm"
-                      style={{ color: active ? "var(--ink)" : "var(--ink-muted)", fontWeight: active ? 500 : 400 }}>
-                      {m.title}
-                    </span>
-                    {allDone ? (
-                      <span className="flex shrink-0 items-center gap-1" style={{ color: "var(--success)" }}>
-                        <Icon d={I.check} size={13} />
-                        <span className="mono text-[11px]">{stats.done}/{stats.total}</span>
-                      </span>
-                    ) : (
-                      <span className="mono shrink-0 text-[11px] text-[var(--ink-tertiary)]">
-                        {stats.done}/{stats.total}
-                      </span>
-                    )}
+      {!inColumn ? (
+        <div className="thin-scroll mt-2 flex-1 overflow-y-auto px-2 pb-6">
+          {categories.length > 0 && (
+            <>
+              <p className="eyebrow px-2.5 pb-1.5 pt-3">文章分类</p>
+              <div className="space-y-0.5">
+                {categories.map(([name, count]) => (
+                  <button key={name} type="button"
+                    onClick={() => onNavigate({ kind: "articles", filter: name })}
+                    className="row-hover flex w-full items-center gap-2 rounded-lg px-2.5 py-[7px] text-left">
+                    <span className="min-w-0 flex-1 truncate text-sm text-[var(--ink-muted)]">{name}</span>
+                    <span className="mono shrink-0 text-[11px] text-[var(--ink-tertiary)]">{count} 篇</span>
                   </button>
-                );
-              })}
-            </div>
+                ))}
+              </div>
+            </>
+          )}
+          <div className="panel spot mx-1 mt-5 p-4">
+            <p className="eyebrow" style={{ color: "var(--accent-hover)" }}>专栏</p>
+            <p className="mt-1.5 text-[15px] font-medium leading-snug">Android Framework 面试学习</p>
+            <p className="mt-1 text-[13px] leading-relaxed text-[var(--ink-subtle)]">
+              28 模块 · {TOTAL_KP} 知识点 · 77 道真题，已学 {doneKp}/{TOTAL_KP}（{pct}%）
+            </p>
+            <div className="mt-2.5"><ProgressBar pct={pct} /></div>
+            <button type="button" className="btn-secondary mt-3 w-full"
+              onClick={() => onNavigate({ kind: "column" })}>
+              进入专栏 →
+            </button>
           </div>
-        ))}
-      </div>
+          <p className="mono px-2.5 pt-5 text-[11px] leading-relaxed text-[var(--ink-tertiary)]">
+            © RalpRong · 芮傲
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="px-4 pb-2 pt-4">
+            <div className="flex items-baseline justify-between">
+              <p className="eyebrow">专栏工具</p>
+              <p className="mono text-xs text-[var(--ink-subtle)]">{doneKp}/{TOTAL_KP} · {pct}%</p>
+            </div>
+            <div className="mt-2"><ProgressBar pct={pct} /></div>
+          </div>
+          <nav aria-label="专栏工具" className="space-y-0.5 px-2">
+            {NAV_ITEMS.map((item) => {
+              const active = view.kind === item.kind;
+              return (
+                <button key={item.kind} type="button" aria-pressed={active}
+                  onClick={() => onNavigate({ kind: item.kind } as View)}
+                  className={`row-hover flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium ${active ? "nav-active" : ""}`}
+                  style={{ color: active ? "var(--ink)" : "var(--ink-subtle)" }}>
+                  <Icon d={item.icon} size={17} />
+                  {item.label}
+                  {item.kind === "bank" && <span className="mono ml-auto text-xs text-[var(--ink-tertiary)]">77</span>}
+                  {item.kind === "projects" && (
+                    <span className="mono ml-auto text-xs text-[var(--ink-tertiary)]">{PROJECTS.length}</span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+          <div className="thin-scroll mt-4 flex-1 overflow-y-auto px-2 pb-6">
+            {BATCHES.map((b) => (
+              <div key={b.batch} className="mb-4">
+                <p className="eyebrow px-2.5 pb-1.5 pt-1">
+                  {b.name}
+                </p>
+                <div className="space-y-0.5">
+                  {MODULES.filter((m) => m.batch === b.batch).map((m) => {
+                    const stats = moduleStats(progress, m.id);
+                    const active = activeModuleId === m.id;
+                    const allDone = stats.total > 0 && stats.done === stats.total;
+                    return (
+                      <button key={m.id} type="button" aria-current={active ? "page" : undefined}
+                        onClick={() => onNavigate({ kind: "module", id: m.id })}
+                        className={`row-hover flex w-full items-center gap-2 rounded-lg px-2.5 py-[7px] text-left ${active ? "nav-active" : ""}`}>
+                        <span className="mono w-6 shrink-0 text-xs"
+                          style={{ color: active ? "var(--accent-hover)" : "var(--ink-tertiary)" }}>
+                          {String(m.id).padStart(2, "0")}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-sm"
+                          style={{ color: active ? "var(--ink)" : "var(--ink-muted)", fontWeight: active ? 500 : 400 }}>
+                          {m.title}
+                        </span>
+                        {allDone ? (
+                          <span className="flex shrink-0 items-center gap-1" style={{ color: "var(--success)" }}>
+                            <Icon d={I.check} size={13} />
+                            <span className="mono text-[11px]">{stats.done}/{stats.total}</span>
+                          </span>
+                        ) : (
+                          <span className="mono shrink-0 text-[11px] text-[var(--ink-tertiary)]">
+                            {stats.done}/{stats.total}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
     </>
   );
 }
@@ -1058,61 +1206,204 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, onKp, onNavig
   const lastRef = last ? kpAt(last.moduleId, last.index) : null;
   const continueRef = lastRef ?? firstUnfinished(progress);
   const latest = articles.slice(0, 4);
+  const categories = [...articles.reduce((map, a) => {
+    map.set(a.category, (map.get(a.category) ?? 0) + 1);
+    return map;
+  }, new Map<string, number>()).entries()].sort((a, b) => b[1] - a[1]);
+  const tags = [...articles.reduce((map, a) => {
+    for (const t of a.tags) map.set(t, (map.get(t) ?? 0) + 1);
+    return map;
+  }, new Map<string, number>()).entries()].sort((a, b) => b[1] - a[1]);
+  const topics = [
+    "项目实战", "故障复盘", "AOSP 定制", "源码走读", "SELinux", "Binder", "Sensor 接入",
+    "SystemUI", "运行时权限", "系统服务守护", "面试复盘", "学习专栏",
+  ];
   return (
-    <div className="fade-in">
-      <section aria-label="博主介绍" className="panel p-5 sm:p-7" style={{ borderRadius: 16 }}>
-        <p className="eyebrow mb-2">Suzuki · Android 系统工程师</p>
-        <h1 className="display-tight text-[27px] leading-[1.3] sm:text-[32px]">
-          AOSP 项目实战与故障复盘
-        </h1>
-        <p className="mt-3 max-w-[640px] text-[15px] leading-[1.85] text-[var(--ink-muted)]">
-          近 3 年 Framework 开发（Android 8.1 / 13）：运行时权限、Sensor 接入、SELinux、
-          SystemUI 定制、服务保活。这里写真实项目里的问题、根因与修复；
-          「Framework 面试学习」专栏把 {TOTAL_KP} 个知识点和 77 道真题整理成精简 / 全面 / 详解三档（详解版首次打开生成并缓存，后台也在批量预生成）。
-        </p>
-        <div className="mt-5 flex flex-wrap gap-2">
-          <button type="button" className="btn-primary"
-            onClick={() => onNavigate({ kind: "articles", filter: "全部" })}>读最新文章</button>
-          <button type="button" className="btn-secondary"
-            onClick={() => onNavigate({ kind: "column" })}>进入学习专栏</button>
-          <button type="button" className="btn-secondary"
-            onClick={() => onNavigate({ kind: "about" })}>关于我</button>
-        </div>
-        {mirror && (
-          <p className="mt-4 text-[13px] text-[var(--ink-tertiary)]">
-            这是 GitHub 只读镜像：进度存在本机浏览器；注册、编辑与详解生成在主站。
+    <div>
+      {/* 博主 Hero：RA / RalpRong / 芮傲 本人是主角，G2 赛博霓虹保留 */}
+      <section aria-label="博主介绍"
+        className="panel relative overflow-hidden px-5 pb-14 pt-10 sm:px-10 sm:pb-16 sm:pt-14"
+        style={{ borderRadius: 20 }}>
+        <div className="orb" aria-hidden="true"
+          style={{ width: 300, height: 300, top: -110, left: -70, background: "var(--glow-cyan)", opacity: 0.5 }} />
+        <div className="orb" aria-hidden="true"
+          style={{ width: 340, height: 340, top: -130, right: -90, background: "var(--glow-magenta)", opacity: 0.45, animationDelay: "-5s" }} />
+        <div className="grid-floor" aria-hidden="true" />
+        <div className="relative z-10">
+          <p className="mono rise flex items-center gap-2 text-[13px] tracking-[0.18em]"
+            style={{ color: "var(--accent-hover)" }}>
+            <span className="pulse-dot" aria-hidden="true" />
+            &gt; RA.SYS ONLINE · 个人博客
           </p>
-        )}
+          <h1 aria-label="芮傲 RalpRong 的个人博客" className="rise mt-4 font-extrabold"
+            style={{ fontSize: "clamp(42px, 10.5vw, 82px)", lineHeight: 1.08, letterSpacing: "-0.01em", animationDelay: "0.08s" }}>
+            <span aria-hidden="true" className="glitch block uppercase" data-text="RALPRONG"
+              style={{ textShadow: "0 0 26px var(--glow-cyan)" }}>RalpRong</span>
+            <span aria-hidden="true" className="glitch neon-text block" data-text="芮傲 · RA">芮傲 · RA</span>
+          </h1>
+          <p className="rise mt-4 text-[17px] font-medium leading-relaxed" style={{ animationDelay: "0.14s" }}>
+            把踩过的坑，写成能复用的答案。
+          </p>
+          <p className="rise mt-2 max-w-[620px] text-[15px] leading-[1.85] text-[var(--ink-muted)]"
+            style={{ animationDelay: "0.18s" }}>
+            我是芮傲（RalpRong，简写 RA），Android 系统工程师，近 3 年 AOSP / Framework 开发（8.1 / 13）。
+            这里是我的个人博客：真实项目的实战记录、故障复盘与系统笔记，先写现象，再写根因，最后写修复与验证。
+          </p>
+          <p className="mono rise mt-5 text-[13px] sm:text-sm"
+            style={{ color: "var(--accent-hover)", animationDelay: "0.24s" }}
+            aria-label="命令行：whoami，芮傲 RalpRong，Android 系统工程师">
+            <span aria-hidden="true">
+              <Typewriter text="$ whoami --name=芮傲 --alias=RA --role=android-system-engineer" />
+            </span>
+          </p>
+          <div className="rise mt-5 flex flex-wrap gap-2" style={{ animationDelay: "0.32s" }}>
+            {["项目实战", "故障复盘", "AOSP 定制", "源码笔记"].map((t) => (
+              <span key={t} className="neon-chip">{t}</span>
+            ))}
+          </div>
+          <div className="rise mt-7 flex flex-wrap gap-2.5" style={{ animationDelay: "0.4s" }}>
+            <button type="button" className="btn-primary px-6 py-3 text-[15px]"
+              onClick={() => onNavigate({ kind: "articles", filter: "全部" })}>读最新文章 →</button>
+            <button type="button" className="btn-secondary px-5 py-3"
+              onClick={() => onNavigate({ kind: "about" })}>关于我</button>
+            <button type="button" className="btn-secondary px-5 py-3"
+              onClick={() => onNavigate({ kind: "column" })}>Framework 学习专栏</button>
+          </div>
+          <dl className="rise mt-9 grid grid-cols-4 gap-3 pt-6"
+            style={{ borderTop: "1px solid var(--hairline)", animationDelay: "0.48s" }}>
+            {[
+              { value: articles.length, label: "博客文章" },
+              { value: categories.length, label: "文章分类" },
+              { value: tags.length, label: "标签" },
+              { value: 1, label: "学习专栏" },
+            ].map((stat) => (
+              <div key={stat.label}>
+                <dd className="mono neon-text text-[26px] font-bold leading-none sm:text-[34px]">
+                  <CountUp value={stat.value} />
+                </dd>
+                <dt className="mt-1.5 text-xs text-[var(--ink-subtle)]">{stat.label}</dt>
+              </div>
+            ))}
+          </dl>
+          {mirror && (
+            <p className="mt-5 text-[13px] text-[var(--ink-tertiary)]">
+              这是 GitHub 只读镜像：进度存在本机浏览器；注册与编辑在主站。
+            </p>
+          )}
+        </div>
       </section>
 
+      {/* 博客主题跑马灯 */}
+      <div className="marquee mt-6" aria-hidden="true">
+        <div className="marquee-track">
+          {[0, 1].map((copy) => (
+            <span key={copy} className="flex shrink-0 items-center">
+              {topics.map((t) => (
+                <span key={`${copy}-${t}`} className="mono flex items-center text-sm text-[var(--ink-subtle)]">
+                  <span className="px-4">{t}</span>
+                  <span style={{ color: "var(--accent2)" }}>✦</span>
+                </span>
+              ))}
+            </span>
+          ))}
+        </div>
+      </div>
+
       <section aria-label="最新文章" className="mt-10">
-        <div className="mb-1 flex items-baseline justify-between">
-          <h2 className="display-tight text-lg">最新文章</h2>
+        <div className="mb-4 flex items-baseline justify-between">
+          <h2 className="display-tight text-xl">
+            <span className="mono mr-2 text-sm" style={{ color: "var(--accent)" }}>&gt;</span>最新文章
+          </h2>
           <button type="button" onClick={() => onNavigate({ kind: "articles", filter: "全部" })}
             className="min-h-0 text-sm font-medium" style={{ color: "var(--accent-hover)" }}>
             全部文章 →
           </button>
         </div>
-        <div>
+        <div className="grid gap-3 sm:grid-cols-2">
           {latest.map((a) => (
-            <ArticleRow key={a.id} article={a}
-              onOpen={() => onNavigate({ kind: "article", id: a.id })} />
+            <button key={a.id} type="button"
+              onClick={() => onNavigate({ kind: "article", id: a.id })}
+              className="panel spot reveal block p-5 text-left">
+              <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-subtle)]">
+                <span className="mono">{fmtDate(a.createdAt)}</span>
+                <span className="badge">{a.category}</span>
+                {a.status === "draft" && <span className="badge" style={{ color: "var(--danger)" }}>草稿</span>}
+                <span>芮傲</span>
+              </span>
+              <span className="mt-2.5 block text-[16px] font-semibold leading-relaxed">{a.title}</span>
+              {a.summary && (
+                <span className="mt-1.5 line-clamp-2 block text-sm leading-relaxed text-[var(--ink-subtle)]">
+                  {a.summary}
+                </span>
+              )}
+              <span className="mt-3 flex flex-wrap gap-2 text-xs" style={{ color: "var(--accent-hover)" }}>
+                {a.tags.slice(0, 3).map((t) => <span key={t}>#{t}</span>)}
+              </span>
+            </button>
           ))}
           {latest.length === 0 && (
-            <p className="py-10 text-center text-sm text-[var(--ink-subtle)]">文章加载中或暂无文章。</p>
+            <p className="py-10 text-center text-sm text-[var(--ink-subtle)] sm:col-span-2">
+              文章加载中或暂无文章。
+            </p>
           )}
         </div>
       </section>
 
-      <section aria-label="学习专栏" className="panel mt-10 p-5 sm:p-6" style={{ borderRadius: 16 }}>
+      {(categories.length > 0 || tags.length > 0) && (
+        <section aria-label="分类与标签" className="mt-10">
+          <div className="mb-4 flex items-baseline justify-between">
+            <h2 className="display-tight text-xl">
+              <span className="mono mr-2 text-sm" style={{ color: "var(--accent)" }}>&gt;</span>分类与标签
+            </h2>
+            <button type="button" onClick={() => onNavigate({ kind: "categories" })}
+              className="min-h-0 text-sm font-medium" style={{ color: "var(--accent-hover)" }}>
+              全部归档 →
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {categories.map(([name, count]) => (
+              <button key={name} type="button"
+                onClick={() => onNavigate({ kind: "articles", filter: name })}
+                className="panel spot reveal flex items-center gap-3 p-4 text-left">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[15px] font-semibold">{name}</span>
+                  <span className="mt-0.5 block text-[13px] text-[var(--ink-subtle)]">{count} 篇文章</span>
+                </span>
+                <span className="shrink-0 text-[var(--ink-tertiary)]"><Icon d={I.chevR} size={16} /></span>
+              </button>
+            ))}
+          </div>
+          {tags.length > 0 && (
+            <div className="mt-4 flex flex-wrap gap-1.5">
+              {tags.slice(0, 14).map(([name, count]) => (
+                <button key={name} type="button"
+                  onClick={() => onNavigate({ kind: "articles", filter: `#${name}` })}
+                  className="neon-chip min-h-0 px-3 py-1.5 text-sm">
+                  #{name} <span className="mono text-xs text-[var(--ink-tertiary)]">{count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 专栏入口：Framework 学习只是博客里的一个专栏 */}
+      <section aria-label="学习专栏" className="panel spot reveal mt-10 p-5 sm:p-6" style={{ borderRadius: 16 }}>
         <div className="flex flex-wrap items-center gap-2">
           <span className="badge badge-accent">专栏</span>
           <span className="text-xs text-[var(--ink-subtle)]">
             Android Framework 面试学习 · 28 模块 · {TOTAL_KP} 知识点 · 77 道真题
           </span>
         </div>
+        <h2 className="display-tight mt-3 text-lg">Android Framework 面试学习专栏</h2>
+        <p className="mt-1.5 max-w-[620px] text-sm leading-[1.8] text-[var(--ink-subtle)]">
+          博客里的一个学习专栏：把三场真实面试的 77 道题与 {TOTAL_KP} 个知识点做成
+          精简 / 全面 / 详解三档，边学边打勾，还有项目卡与模拟面试记录。
+        </p>
         <div className="mt-4 flex items-baseline gap-3">
-          <span className="display-tight mono text-3xl">{pct}%</span>
+          <span className="display-tight mono neon-text text-4xl">
+            <CountUp value={pct} suffix="%" />
+          </span>
           <span className="text-sm text-[var(--ink-subtle)]">已学 {doneKp}/{TOTAL_KP} 个知识点</span>
         </div>
         <div className="mt-2.5"><ProgressBar pct={pct} height={5} /></div>
@@ -1134,6 +1425,24 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, onKp, onNavig
           <button type="button" className="btn-secondary"
             onClick={() => onNavigate({ kind: "draw" })}>随机抽题</button>
         </div>
+      </section>
+
+      <section aria-label="关于博主" className="panel spot reveal mt-6 flex flex-wrap items-center gap-4 p-5 sm:p-6"
+        style={{ borderRadius: 16 }}>
+        <span className="mono flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl text-lg font-bold"
+          style={{
+            background: "linear-gradient(135deg, var(--accent), var(--accent2))",
+            color: "var(--on-accent)", boxShadow: "0 0 24px -4px var(--glow-cyan)",
+          }}
+          aria-hidden="true">RA</span>
+        <div className="min-w-[220px] flex-1">
+          <p className="display-tight text-lg">芮傲 <span className="mono text-sm font-semibold">RalpRong</span></p>
+          <p className="mt-1 text-sm leading-[1.8] text-[var(--ink-subtle)]">
+            Android 系统工程师。做系统定制，也把每一次排查写成文章——问题、根因、修复、验证，一篇不落。
+          </p>
+        </div>
+        <button type="button" className="btn-secondary shrink-0"
+          onClick={() => onNavigate({ kind: "about" })}>关于我 →</button>
       </section>
     </div>
   );
@@ -1173,7 +1482,7 @@ function Home({ progress, doneKp, pct, mode, onKp, onModule, onNavigate }: {
       />
 
       {continueRef ? (
-        <section aria-label="继续学习" className="panel p-5 sm:p-6" style={{ borderRadius: 16 }}>
+        <section aria-label="继续学习" className="panel spot p-5 sm:p-6" style={{ borderRadius: 16 }}>
           <div className="flex flex-wrap items-center gap-2">
             <span className="badge badge-accent">{lastRef ? "上次学到这里" : "下一个知识点"}</span>
             <span className="text-xs text-[var(--ink-subtle)]">
@@ -1200,7 +1509,7 @@ function Home({ progress, doneKp, pct, mode, onKp, onModule, onNavigate }: {
           </div>
         </section>
       ) : (
-        <section aria-label="全部完成" className="panel p-6" style={{ borderRadius: 16 }}>
+        <section aria-label="全部完成" className="panel spot p-6" style={{ borderRadius: 16 }}>
           <p className="display-tight text-xl">254 个知识点全部打勾了</p>
           <p className="mt-2 text-sm leading-relaxed text-[var(--ink-subtle)]">
             接下来用随机抽题和模拟面试检验能不能说出来——学完不等于答得出。
@@ -1214,7 +1523,7 @@ function Home({ progress, doneKp, pct, mode, onKp, onModule, onNavigate }: {
 
       <section aria-label="学习进度" className="mt-8">
         <div className="flex items-baseline gap-3">
-          <span className="display-tight mono text-4xl">{pct}%</span>
+          <span className="display-tight mono neon-text text-4xl"><CountUp value={pct} suffix="%" /></span>
           <span className="text-sm text-[var(--ink-subtle)]">
             已学 {doneKp}/{TOTAL_KP} 个知识点 · 完成 {modulesDone}/28 个模块
           </span>
@@ -1267,7 +1576,7 @@ function Home({ progress, doneKp, pct, mode, onKp, onModule, onNavigate }: {
               className="row-hover flex w-full items-center gap-3.5 px-4 py-3.5 text-left"
               style={{ borderColor: "var(--hairline)" }}>
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-                style={{ background: "var(--surface2)", color: "var(--ink-muted)" }}>
+                style={{ background: "var(--accent-tint)", color: "var(--accent-hover)", boxShadow: "inset 0 0 0 1px var(--hairline)" }}>
                 <Icon d={item.icon} size={18} />
               </span>
               <span className="min-w-0 flex-1">
@@ -1288,7 +1597,7 @@ function ModuleRow({ m, progress, onClick }: { m: StudyModule; progress: Progres
   const allDone = stats.total > 0 && stats.done === stats.total;
   return (
     <button type="button" onClick={onClick}
-      className="row-hover flex w-full items-center gap-3 rounded-lg px-2 py-3 text-left"
+      className="row-hover reveal flex w-full items-center gap-3 rounded-lg px-2 py-3 text-left"
       style={{ borderBottom: "1px solid var(--hairline)" }}>
       <span className="mono w-7 shrink-0 text-sm text-[var(--ink-tertiary)]">
         {String(m.id).padStart(2, "0")}
@@ -1356,7 +1665,7 @@ function ModulePage({ moduleId, progress, mode, onKp, onFlash, onToggleKp, onTog
       </div>
       <h1 className="display-tight mt-2 text-[28px] leading-[1.25]">{m.title}</h1>
 
-      <section aria-label="核心概念" className="panel mt-5 p-5">
+      <section aria-label="核心概念" className="panel answer-panel spot mt-5 p-5">
         <p className="eyebrow mb-2" style={{ color: "var(--accent-hover)" }}>核心概念</p>
         <p className="text-[16px] leading-[1.8] text-[var(--ink)]">{m.card.concept}</p>
         <ol className="mt-4 space-y-2">
@@ -1514,7 +1823,7 @@ function ModulePage({ moduleId, progress, mode, onKp, onFlash, onToggleKp, onTog
 
 function ReadingBar({ children }: { children: ReactNode }) {
   return (
-    <div className="fixed inset-x-0 bottom-0 z-20 pb-safe lg:left-[288px]"
+    <div className="glass fixed inset-x-0 bottom-0 z-20 pb-safe lg:left-[288px]"
       style={{ background: "var(--surface1)", borderTop: "1px solid var(--hairline)" }}>
       <div className="mx-auto flex w-full max-w-[760px] items-center gap-2 px-4 py-3 sm:px-6">
         {children}
@@ -1589,7 +1898,7 @@ function KpPage({ moduleId, index, progress, mode, onModeChange, token, mirror, 
               onClick={() => onModeChange(value)}
               className="min-h-0 rounded-full px-3 py-1.5 text-[13px] font-medium"
               style={mode === value
-                ? { background: "var(--surface3)", color: "var(--ink)" }
+                ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", fontWeight: 650 }
                 : { color: "var(--ink-subtle)" }}>
               {label}
             </button>
@@ -1629,7 +1938,7 @@ function KpPage({ moduleId, index, progress, mode, onModeChange, token, mirror, 
             onSetDone(moduleId, index, true);
             onGo(next.moduleId, next.index);
           }}
-          className="panel row-hover mt-10 flex w-full items-center gap-3 p-5 text-left">
+          className="panel spot mt-10 flex w-full items-center gap-3 p-5 text-left">
           <span className="min-w-0 flex-1">
             <span className="eyebrow block">学完了，打勾并学下一个</span>
             <span className="mt-1 block truncate text-[15px] font-medium">
@@ -1742,8 +2051,9 @@ function FlashPage({ moduleId, index, progress, onSetDone, onGo, onModule, onRea
       <button type="button" aria-expanded={flipped}
         aria-label={flipped ? "翻回问题面" : "翻开看关键词与背诵版答案"}
         onClick={() => setFlipped(!flipped)}
-        className="panel mt-5 flex min-h-[380px] w-full flex-col p-6 text-left sm:p-8"
+        className="panel spot mt-5 flex min-h-[380px] w-full flex-col p-6 text-left sm:p-8"
         style={{ borderRadius: 16 }}>
+        <span key={String(flipped)} className="flip-in flex flex-1 flex-col">
         {!flipped ? (
           <span className="flex flex-1 flex-col items-center justify-center text-center">
             <span className="eyebrow mb-4">先自己默答，再翻开</span>
@@ -1768,6 +2078,7 @@ function FlashPage({ moduleId, index, progress, onSetDone, onGo, onModule, onRea
             )}
           </span>
         )}
+        </span>
       </button>
 
       <div className="mt-4 flex flex-wrap gap-2">
@@ -1965,7 +2276,7 @@ function FilterPills<T extends string>({ label, options, value, onChange }: {
           className="min-h-0 rounded-full px-3 py-1.5 text-sm font-medium"
           style={
             value === opt.value
-              ? { background: "var(--surface3)", color: "var(--ink)", border: "1px solid var(--hairline-strong)" }
+              ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", border: "1px solid transparent", fontWeight: 650 }
               : { background: "var(--surface1)", color: "var(--ink-subtle)", border: "1px solid var(--hairline)" }
           }>
           {opt.label}
@@ -2065,7 +2376,7 @@ function Draw({ onKp }: { onKp: (m: number, i: number) => void }) {
         </button>
       ) : (
         <>
-          <article className="panel mt-5 p-5 sm:p-6" style={{ borderRadius: 16 }}>
+          <article key={drawn} className="panel spot pop-in mt-5 p-5 sm:p-6" style={{ borderRadius: 16 }}>
             {current.kind === "real" ? (
               <>
                 <div className="flex flex-wrap items-center gap-2">
@@ -2077,7 +2388,7 @@ function Draw({ onKp }: { onKp: (m: number, i: number) => void }) {
                 </div>
                 <p className="display-tight mt-3 text-xl leading-relaxed">{current.q.question}</p>
                 {revealed && (
-                  <div className="mt-5 pt-5" style={{ borderTop: "1px solid var(--hairline)" }}>
+                  <div className="fade-in mt-5 pt-5" style={{ borderTop: "1px solid var(--hairline)" }}>
                     <QuestionDetail q={current.q} />
                   </div>
                 )}
@@ -2093,7 +2404,7 @@ function Draw({ onKp }: { onKp: (m: number, i: number) => void }) {
                 </div>
                 <p className="display-tight mt-3 text-xl leading-relaxed">{current.ref.kp[0]}</p>
                 {revealed && (
-                  <div className="mt-5">
+                  <div className="fade-in mt-5">
                     <KpContent refKp={current.ref} />
                     <button type="button"
                       onClick={() => onKp(current.ref.moduleId, current.ref.index)}
@@ -2246,7 +2557,7 @@ function Projects({ expanded, setExpanded }: {
         {PROJECTS.map((p, pi) => {
           const open = expanded === p.id;
           return (
-            <article key={p.id} className="panel overflow-hidden">
+            <article key={p.id} className="panel spot reveal overflow-hidden">
               <button type="button" aria-expanded={open}
                 onClick={() => setExpanded(open ? null : p.id)}
                 className="row-hover flex w-full items-center gap-3 px-4 py-4 text-left sm:px-5">
@@ -2405,7 +2716,7 @@ function Mock({ records, loadError, token, canEdit, onRetry }: {
 
       <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
         {MOCK_PLAN.sessions.map((s) => (
-          <div key={s.type} className="panel p-4">
+          <div key={s.type} className="panel spot reveal p-4">
             <p className="text-[15px] font-medium">{s.type}</p>
             <p className="mt-1 text-sm leading-relaxed text-[var(--ink-subtle)]">{s.desc}</p>
           </div>
@@ -2549,7 +2860,7 @@ function Appendix({ progress, onToggleWeekly, onResetWeekly }: {
         <p className="mb-4 text-sm text-[var(--ink-subtle)]">精简版速查：面试最爱问的「区别」题，一张表说清。</p>
         <div className="space-y-4">
           {COMPARE_TABLES.map((t) => (
-            <div key={t.title} className="panel overflow-hidden">
+            <div key={t.title} className="panel reveal overflow-hidden">
               <h3 className="px-4 py-3 text-[15px] font-medium" style={{ borderBottom: "1px solid var(--hairline)" }}>
                 {t.title}
               </h3>
@@ -2584,7 +2895,7 @@ function Appendix({ progress, onToggleWeekly, onResetWeekly }: {
         <h2 className="display-tight mb-4 text-xl">排查速查</h2>
         <div className="space-y-3">
           {QUICK_REFS.map((r) => (
-            <div key={r.title} className="panel p-4 sm:p-5">
+            <div key={r.title} className="panel spot reveal p-4 sm:p-5">
               <h3 className="mb-3 text-[15px] font-medium">{r.title}</h3>
               <ol className="space-y-2.5">
                 {r.steps.map((s, i) => (

@@ -19,9 +19,14 @@ export function fmtDate(iso: string): string {
 export function BlogTitle({ eyebrow, title, desc }: { eyebrow?: string; title: string; desc?: string }) {
   return (
     <div className="mb-6">
-      {eyebrow && <p className="eyebrow mb-1.5">{eyebrow}</p>}
+      {eyebrow && (
+        <p className="eyebrow mb-1.5">
+          <span style={{ color: "var(--accent)" }}>&gt; </span>{eyebrow}
+        </p>
+      )}
       <h1 className="display-tight text-[28px] leading-[1.25]">{title}</h1>
-      {desc && <p className="mt-2 max-w-[640px] text-sm leading-relaxed text-[var(--ink-subtle)]">{desc}</p>}
+      <div className="title-bar mt-3" aria-hidden="true" />
+      {desc && <p className="mt-3 max-w-[640px] text-sm leading-relaxed text-[var(--ink-subtle)]">{desc}</p>}
     </div>
   );
 }
@@ -89,7 +94,7 @@ export function Markdown({ text }: { text: string }) {
         while (i < lines.length && !(lines[i] ?? "").trim().startsWith("```")) buf.push(lines[i++] ?? "");
         i++;
         out.push(<pre key={k++} className="mono overflow-x-auto rounded-lg p-4 text-[13px] leading-relaxed"
-          style={{ background: "var(--surface1)", border: "1px solid var(--hairline)", color: "var(--ink-muted)" }}>
+          style={{ background: "var(--surface1)", border: "1px solid var(--hairline-strong)", boxShadow: "inset 3px 0 0 var(--accent)", color: "var(--ink-muted)" }}>
           {buf.join("\n")}</pre>);
         continue;
       }
@@ -152,7 +157,7 @@ export function Markdown({ text }: { text: string }) {
           i++;
         }
         out.push(<blockquote key={k++} className="rounded-r-lg py-1 pl-4"
-          style={{ borderLeft: "3px solid var(--accent)", background: "var(--surface1)" }}>
+          style={{ borderLeft: "3px solid var(--accent2)", background: "var(--accent2-tint)" }}>
           <p className="reading">{inline(buf.join(" "), `bq${k}`)}</p>
         </blockquote>);
         continue;
@@ -176,12 +181,13 @@ export function Markdown({ text }: { text: string }) {
 export function ArticleRow({ article, onOpen }: { article: Article; onOpen: () => void }) {
   return (
     <button type="button" onClick={onOpen}
-      className="row-hover block w-full rounded-lg px-2 py-4 text-left"
+      className="row-hover reveal block w-full rounded-lg px-2 py-4 text-left"
       style={{ borderBottom: "1px solid var(--hairline)" }}>
       <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-subtle)]">
         <span className="mono">{fmtDate(article.createdAt)}</span>
         <span className="badge">{article.category}</span>
         {article.status === "draft" && <span className="badge" style={{ color: "var(--danger)" }}>草稿</span>}
+        <span>芮傲</span>
         {article.tags.slice(0, 3).map((t) => <span key={t}>#{t}</span>)}
       </span>
       <span className="mt-1.5 block text-[17px] font-medium leading-relaxed">{article.title}</span>
@@ -207,14 +213,14 @@ export function ArticlesPage({ articles, isAdmin, initialFilter, onOpen, onNew }
     filter === "全部" || a.category === filter || a.tags.includes(filter.replace(/^#/, "")));
   return (
     <div className="fade-in">
-      <BlogTitle eyebrow="Suzuki 的博客" title="文章"
-        desc="AOSP / Framework 项目实战与故障复盘。点开读全文；管理员登录后可直接在这里新增、编辑、删除。" />
+      <BlogTitle eyebrow="RalpRong · 芮傲的博客" title="文章"
+        desc="芮傲的项目实战与故障复盘：先写现象，再写根因，最后写修复与验证。点开读全文；管理员登录后可直接在这里新增、编辑、删除。" />
       <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="按分类筛选文章">
         {["全部", ...categories].map((c) => (
           <button key={c} type="button" aria-pressed={filter === c} onClick={() => setFilter(c)}
             className="min-h-0 rounded-full px-3 py-1.5 text-sm font-medium"
             style={filter === c
-              ? { background: "var(--surface3)", color: "var(--ink)", border: "1px solid var(--hairline-strong)" }
+              ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", border: "1px solid transparent", fontWeight: 650 }
               : { background: "var(--surface1)", color: "var(--ink-subtle)", border: "1px solid var(--hairline)" }}>
             {c}
           </button>
@@ -383,7 +389,7 @@ export function ArticleEditor({ article, saving, error, onSave, onCancel }: {
             onClick={() => setStatus(value)}
             className="min-h-0 rounded-full px-3.5 py-1.5 text-sm font-medium"
             style={status === value
-              ? { background: "var(--surface3)", color: "var(--ink)", border: "1px solid var(--hairline-strong)" }
+              ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", border: "1px solid transparent", fontWeight: 650 }
               : { background: "var(--surface1)", color: "var(--ink-subtle)", border: "1px solid var(--hairline)" }}>
             {label}
           </button>
@@ -422,7 +428,7 @@ export function CategoriesPage({ articles, onPick }: {
       <div>
         {categories.map(([name, count]) => (
           <button key={name} type="button" onClick={() => onPick(name)}
-            className="row-hover flex w-full items-center gap-2 rounded-lg px-2 py-3 text-left"
+            className="row-hover reveal flex w-full items-center gap-2 rounded-lg px-2 py-3 text-left"
             style={{ borderBottom: "1px solid var(--hairline)" }}>
             <span className="flex-1 text-[15px] font-medium">{name}</span>
             <span className="mono text-xs text-[var(--ink-subtle)]">{count} 篇</span>
@@ -433,8 +439,7 @@ export function CategoriesPage({ articles, onPick }: {
       <div className="flex flex-wrap gap-1.5">
         {tags.map(([name, count]) => (
           <button key={name} type="button" onClick={() => onPick(`#${name}`)}
-            className="min-h-0 rounded-full px-3 py-1.5 text-sm"
-            style={{ background: "var(--surface1)", border: "1px solid var(--hairline)", color: "var(--ink-muted)" }}>
+            className="neon-chip min-h-0 px-3 py-1.5 text-sm">
             #{name} <span className="mono text-xs text-[var(--ink-tertiary)]">{count}</span>
           </button>
         ))}
@@ -452,30 +457,45 @@ export function AboutPage({ articleCount, kpTotal, onArticles, onColumn }: {
 }) {
   return (
     <div className="fade-in mx-auto max-w-[760px]">
-      <BlogTitle eyebrow="关于" title="Suzuki" />
-      <div className="panel p-5 sm:p-6" style={{ borderRadius: 16 }}>
-        <p className="text-[16px] leading-[1.85] text-[var(--ink)]">
-          Android 系统工程师，近 3 年 AOSP / Framework 开发，主要在 Android 8.1 与 13 上做系统定制：
+      <BlogTitle eyebrow="关于博主" title="芮傲 · RalpRong" />
+      <div className="panel spot p-5 sm:p-6" style={{ borderRadius: 16 }}>
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="mono flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl text-xl font-bold"
+            style={{
+              background: "linear-gradient(135deg, var(--accent), var(--accent2))",
+              color: "var(--on-accent)", boxShadow: "0 0 28px -4px var(--glow-cyan)",
+            }}
+            aria-hidden="true">RA</span>
+          <div className="min-w-[220px] flex-1">
+            <p className="display-tight text-xl">芮傲 <span className="mono text-base font-semibold">RalpRong</span></p>
+            <p className="mono mt-1 text-[13px]" style={{ color: "var(--accent-hover)" }}>
+              &gt; RA = RalpRong 的简写
+            </p>
+            <p className="mt-1 text-sm text-[var(--ink-subtle)]">Android 系统工程师 · 个人博客</p>
+          </div>
+        </div>
+        <p className="mt-5 text-[16px] leading-[1.85] text-[var(--ink)]">
+          近 3 年 AOSP / Framework 开发，主要在 Android 8.1 与 13 上做系统定制：
           运行时权限与 PMS/AMS 改造、Sensor 接入、SELinux 节点权限、SystemUI 定制、系统服务守护与保活。
         </p>
         <p className="mt-3 text-[15px] leading-[1.85] text-[var(--ink-muted)]">
-          这个博客记录真实项目里踩过的坑和解法：故障先写现象，再写根因，最后写修复与验证。
-          「Android Framework 面试学习」专栏把三场真实面试的 77 道题和 {kpTotal} 个知识点整理成
-          精简 / 全面 / 详解三档，边学边打勾。
+          这个博客记录真实项目里踩过的坑和解法：故障先写现象，再写根因，最后写修复与验证——
+          把踩过的坑，写成能复用的答案。博客里另有一个「Android Framework 面试学习」专栏，
+          把三场真实面试的 77 道题和 {kpTotal} 个知识点整理成精简 / 全面 / 详解三档。
         </p>
         <div className="mt-5 flex flex-wrap gap-2">
-          <span className="badge">AOSP</span><span className="badge">Framework</span>
-          <span className="badge">PMS / AMS</span><span className="badge">Sensor</span>
-          <span className="badge">SELinux</span><span className="badge">SystemUI</span>
+          <span className="neon-chip mono">AOSP</span><span className="neon-chip mono">Framework</span>
+          <span className="neon-chip mono">PMS / AMS</span><span className="neon-chip mono">Sensor</span>
+          <span className="neon-chip mono">SELinux</span><span className="neon-chip mono">SystemUI</span>
         </div>
       </div>
       <div className="mt-4 grid grid-cols-2 gap-3">
-        <button type="button" onClick={onArticles} className="panel row-hover p-5 text-left">
-          <p className="display-tight mono text-3xl">{articleCount}</p>
+        <button type="button" onClick={onArticles} className="panel spot reveal p-5 text-left">
+          <p className="display-tight mono neon-text text-3xl">{articleCount}</p>
           <p className="mt-1 text-sm text-[var(--ink-subtle)]">博客文章 →</p>
         </button>
-        <button type="button" onClick={onColumn} className="panel row-hover p-5 text-left">
-          <p className="display-tight mono text-3xl">{kpTotal}</p>
+        <button type="button" onClick={onColumn} className="panel spot reveal p-5 text-left">
+          <p className="display-tight mono neon-text text-3xl">{kpTotal}</p>
           <p className="mt-1 text-sm text-[var(--ink-subtle)]">专栏知识点 →</p>
         </button>
       </div>
@@ -483,6 +503,9 @@ export function AboutPage({ articleCount, kpTotal, onArticles, onColumn }: {
         更早的笔记在 <a href="https://galphrui.github.io/ralphrong/" target="_blank" rel="noreferrer"
           style={{ color: "var(--accent-hover)" }}>Ra Android Notes</a>（148 篇），
         本站文章标注原文链接的可对照阅读。
+      </p>
+      <p className="mono mt-8 text-xs text-[var(--ink-tertiary)]">
+        © {new Date().getFullYear()} RalpRong · 芮傲（RA）
       </p>
     </div>
   );
@@ -557,13 +580,13 @@ export function AccountPage({ user, token, favorites, onAuthed, onLogout, onOpen
               onClick={() => { setTab(value); setError(""); }}
               className="min-h-0 flex-1 rounded-full px-3 py-2 text-sm font-medium"
               style={tab === value
-                ? { background: "var(--surface3)", color: "var(--ink)" }
+                ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", fontWeight: 650 }
                 : { color: "var(--ink-subtle)" }}>
               {label}
             </button>
           ))}
         </div>
-        <form onSubmit={submit} className="panel space-y-3 p-5">
+        <form onSubmit={submit} className="panel spot space-y-3 p-5">
           <Field label="用户名">
             <input {...FIELDS.register.username} aria-label="用户名" autoComplete="username" value={username}
               onChange={(e) => setUsername(e.target.value)} className="input w-full" />
@@ -768,7 +791,7 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
       index: kpId.startsWith("custom-") ? undefined : index,
       force: force > 0,
     }),
-    enabled: !mirror,
+    // 镜像版同样走 getDeep：静态数据层返回同步时内嵌的详解缓存。
     staleTime: Infinity,
     retry: false,
   });
@@ -776,25 +799,16 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
     setForce((f) => f + 1);
     queryClient.invalidateQueries({ queryKey: ["deep", kpId] });
   };
-
-  if (mirror) {
-    return (
-      <section aria-label="详解版" className="panel p-5">
-        <p className="eyebrow mb-2" style={{ color: "var(--accent-hover)" }}>详解版</p>
-        <p className="text-[15px] leading-[1.8] text-[var(--ink-muted)]">
-          这是 GitHub 只读镜像。详解版在主站按知识点生成并缓存，镜像同步后会带过来；
-          现在先看全面版讲解，内容一致、只是没那么细。
-        </p>
-      </section>
-    );
-  }
   if (deep.isPending || deep.isFetching) {
     return (
-      <section aria-label="详解版生成中" className="panel p-6 text-center">
-        <p className="display-tight text-lg">正在生成详解版…</p>
+      <section aria-label="详解版生成中" className="panel spot pop-in p-6 text-center">
+        <p className="display-tight text-lg">
+          <span className="pulse-dot mr-2 align-middle" aria-hidden="true" />
+          {mirror ? "正在加载详解版…" : "正在生成详解版…"}
+        </p>
         <p className="mt-2 text-sm leading-relaxed text-[var(--ink-subtle)]">
           按「核心结论 → 原理拆解 → 源码走读 → 真实例子 → 易混对比 → 追问链」逐段写，
-          每句都要有信息量。首次生成约需半分钟，之后直接读缓存。
+          每句都要有信息量。{mirror ? "详解内容已随镜像同步。" : "首次生成约需半分钟，之后直接读缓存。"}
         </p>
       </section>
     );
@@ -815,9 +829,13 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
       <section aria-label="详解版未生成" className="panel p-5">
         <p className="eyebrow mb-2" style={{ color: "var(--accent-hover)" }}>详解版</p>
         <p className="text-[15px] leading-[1.8] text-[var(--ink-muted)]">
-          这个知识点的详解版还没生成。登录后打开即可生成并永久缓存，之后所有访客都能直接看。
+          {mirror
+            ? "这个知识点的详解版还没同步到镜像，先看全面版讲解，内容一致、只是没那么细。"
+            : "这个知识点的详解版还没生成。登录后打开即可生成并永久缓存，之后所有访客都能直接看。"}
         </p>
-        <button type="button" onClick={onLogin} className="btn-primary mt-4">登录后生成详解版</button>
+        {!mirror && (
+          <button type="button" onClick={onLogin} className="btn-primary mt-4">登录后生成详解版</button>
+        )}
       </section>
     );
   }
@@ -842,12 +860,12 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
   ];
   return (
     <section aria-label="详解版">
-      <section aria-label="核心结论" className="panel p-5">
+      <section aria-label="核心结论" className="panel answer-panel spot p-5">
         <p className="eyebrow mb-2" style={{ color: "var(--accent-hover)" }}>详解版 · 核心结论</p>
         <p className="text-[17px] leading-[1.8]" style={{ color: "var(--ink)" }}>{d.conclusion}</p>
       </section>
       {sections.map(([title, body]) => (
-        <div key={title} className="mt-8">
+        <div key={title} className="reveal mt-8">
           <h2 className="display-tight mb-3 text-lg">{title}</h2>
           <Markdown text={body} />
         </div>
@@ -867,7 +885,7 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
           ))}
         </div>
       </div>
-      <section aria-label="一句话收束" className="panel mt-8 p-5">
+      <section aria-label="一句话收束" className="panel spot reveal mt-8 p-5">
         <p className="eyebrow mb-2">一句话收束</p>
         <p className="text-[16px] leading-[1.8]" style={{ color: "var(--ink)" }}>{d.summary}</p>
       </section>
