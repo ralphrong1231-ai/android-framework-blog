@@ -200,7 +200,7 @@ const tokenField = z.string().max(128).optional();
  * SMTP 通过 privileged 通道真发；主站配置存数据库（密码加密，见下），
  * 独立部署版由 standalone/server.ts 注入真实 IP，SMTP 可用环境变量或 .private 文件。
  */
-type RegistrationMode = "email" | "open" | "closed";
+type RegistrationMode = "email" | "closed"; // 注册必须邮箱验证码，无免验证码模式
 type PowPurpose = "register" | "login" | "send_code" | "reset";
 interface MailMessage { to: string; subject: string; text: string }
 type SecurityCtx = Ctx & {
@@ -232,7 +232,7 @@ async function securitySettings(ctx: Ctx, db: Db): Promise<{
   const modeRaw = (await getMeta(db, "registration_mode")) ||
     securityCtx.defaultRegistrationMode || "email";
   const mode: RegistrationMode =
-    modeRaw === "open" || modeRaw === "closed" ? modeRaw : "email";
+    modeRaw === "closed" ? "closed" : "email"; // 历史 "open" 一律按邮箱验证码处理
   const difficultyRaw = Number(
     (await getMeta(db, "pow_difficulty")) ||
     securityCtx.defaultPowDifficulty || 16,
@@ -653,16 +653,10 @@ async function sendVerificationCode(
     { dimension: "global", windowMs: 3600 * 1000, max: 100 },
   ], "验证码发送太频繁，请稍后再试");
   await recordRate(db, `send_code_${args.purpose}`, dimensions);
-  if (args.purpose === "register" && settings.mode === "open") {
-    return {
-      ok: true, ...config,
-      message: "站长已临时开放注册，无需邮箱验证码。",
-    };
-  }
   if (!config.emailDeliveryConfigured) {
     return {
       ok: false, ...config,
-      message: "站长尚未配置发信通道，暂时无法发送邮箱验证码。请联系站长配置 SMTP，或由管理员在个人中心临时开放注册。",
+      message: "站长尚未配置发信通道，暂时无法发送邮箱验证码。请联系站长在个人中心配置 SMTP。",
     };
   }
   const existing = await findUserByEmail(db, args.email);
@@ -1193,12 +1187,10 @@ export const Actions = {
       }
       const nickname = cleanNickname(args.nickname ?? "");
       validatePasswordPolicy(args.password, [args.email, username]);
-      let emailVerifiedAt: Date | null = null;
-      if (settings.mode === "email") {
-        if (!args.verificationCode) fail("请输入邮箱验证码");
-        await verifyEmailCode(db, args.email, "register", args.verificationCode);
-        emailVerifiedAt = new Date();
-      }
+      // 注册必须邮箱验证码：没有免验证码路径，SMTP 未配置时发不出码、注册自然不可用。
+      if (!args.verificationCode) fail("请输入邮箱验证码");
+      await verifyEmailCode(db, args.email, "register", args.verificationCode);
+      const emailVerifiedAt = new Date();
       const [created] = await db.insert(schema.users).values({
         username,
         email: args.email,
@@ -1214,9 +1206,7 @@ export const Actions = {
         token: await newSession(db, created.id),
         user: publicUser(created),
         recoveryCode: "",
-        message: settings.mode === "email"
-          ? "注册成功，邮箱已验证。"
-          : "注册成功。站长当前临时开放注册，邮箱尚未验证。",
+        message: "注册成功，邮箱已验证。",
       };
     },
   }),
@@ -1473,7 +1463,7 @@ export const Actions = {
     privileged: [privileged.getMailConfigStatus],
     request: z.object({
       token: tokenField,
-      mode: z.enum(["email", "open", "closed"]),
+      mode: z.enum(["email", "closed"]),
       powDifficulty: z.number().int().min(10).max(22),
     }),
     response: z.object({
