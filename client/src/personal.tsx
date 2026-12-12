@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -53,8 +53,9 @@ function Empty({ text }: { text: string }) {
 }
 
 /* ---------- 知识点私人笔记 ---------- */
-export function NoteEditor({ token, kpKey, moduleId, initialBody, user, onLogin }: {
+export function NoteEditor({ token, kpKey, moduleId, initialBody, user, onLogin, mirror }: {
   token: string;
+  mirror?: boolean;
   kpKey: string;
   moduleId: number;
   initialBody: string;
@@ -79,7 +80,9 @@ export function NoteEditor({ token, kpKey, moduleId, initialBody, user, onLogin 
     return (
       <section aria-label="私人笔记" className="panel mt-10 flex flex-wrap items-center gap-3 p-4">
         <p className="min-w-[200px] flex-1 text-sm text-[var(--ink-subtle)]">
-          登录后可以给这个知识点写私人笔记（只有你能看到），还能用错题本和打卡，全部跟账号同步。
+          {mirror
+            ? "登录本机账号后可以给这个知识点写私人笔记（只有你能看到），还能用错题本和打卡，数据保存在这台设备。"
+            : "登录后可以给这个知识点写私人笔记（只有你能看到），还能用错题本和打卡，全部跟账号同步。"}
         </p>
         <button type="button" onClick={onLogin} className="btn-primary shrink-0 px-5">登录 / 注册</button>
       </section>
@@ -135,9 +138,10 @@ export interface MockItem {
 }
 
 export function PersonalCenter({ user, token, favorites, onOpenFavorite, doneKp, totalKp, pct,
-  modules, onModule, notes, wrong, history, checkins, mockRecords, onGoMock, onLogout }: {
+  modules, onModule, notes, wrong, history, checkins, mockRecords, onGoMock, onLogout, mirror }: {
   user: BlogUser;
   token: string;
+  mirror?: boolean;
   favorites: FavoriteItem[];
   onOpenFavorite: (key: string) => void;
   doneKp: number;
@@ -203,9 +207,13 @@ export function PersonalCenter({ user, token, favorites, onOpenFavorite, doneKp,
   return (
     <div className="fade-in mx-auto max-w-[820px]">
       <BlogTitle eyebrow="个人中心" title={displayName(user)}
-        desc={user.role === "admin"
-          ? "管理员 · 最高权限：可增删改文章与知识点、管理注册用户。下面是你的学习数据，全部跟账号同步。"
-          : "你的收藏、进度、笔记、错题本、打卡和模拟记录都在这里，全部跟账号同步，换设备登录还在。"} />
+        desc={mirror
+          ? user.role === "admin"
+            ? "本机管理员：可增删改这台设备上的文章与知识点、管理本机用户。修改不会自动发布到线上，要上线请到主站。"
+            : "你的收藏、进度、笔记、错题本、打卡和模拟记录都保存在这台设备，与主站账号不互通。"
+          : user.role === "admin"
+            ? "管理员 · 最高权限：可增删改文章与知识点、管理注册用户。下面是你的学习数据，全部跟账号同步。"
+            : "你的收藏、进度、笔记、错题本、打卡和模拟记录都在这里，全部跟账号同步，换设备登录还在。"} />
 
       {/* 资料卡 */}
       <section aria-label="我的资料" className="panel spot relative overflow-hidden p-5 sm:p-6"
@@ -219,8 +227,13 @@ export function PersonalCenter({ user, token, favorites, onOpenFavorite, doneKp,
           <div className="min-w-[180px] flex-1">
             <p className="display-tight text-xl">{displayName(user)}</p>
             <p className="mono mt-1 text-[13px] text-[var(--ink-subtle)]">
-              @{user.username} · {user.role === "admin" ? "管理员" : "普通用户"}
+              @{user.username} · {mirror && user.role === "admin" ? "本机管理员" : user.role === "admin" ? "管理员" : "普通用户"}
             </p>
+            {user.email && (
+              <p className="mt-1 break-all text-[13px] text-[var(--ink-subtle)]">
+                {user.email} · {mirror ? "本机账号（邮箱未验证）" : user.emailVerified ? "邮箱已验证" : "邮箱未验证"}
+              </p>
+            )}
             <p className="mt-1.5 text-sm text-[var(--ink-muted)]">
               {streak > 0 ? `已连续学习 ${streak} 天` : "今天还没打卡，学一个知识点就自动打卡"}
               {checkins.length > 0 ? ` · 累计打卡 ${checkins.length} 天` : ""}
@@ -375,7 +388,7 @@ export function PersonalCenter({ user, token, favorites, onOpenFavorite, doneKp,
         </div>
         {startedModules.length === 0 && !showAllModules ? (
           <p className="mt-4 text-sm text-[var(--ink-subtle)]">
-            还没开始学。进度跟账号走，换设备登录还在。
+            {mirror ? "还没开始学。进度保存在这台设备。" : "还没开始学。进度跟账号走，换设备登录还在。"}
           </p>
         ) : (
           <div className="mt-4 grid gap-x-6 gap-y-3 sm:grid-cols-2">
@@ -540,27 +553,43 @@ export function PersonalCenter({ user, token, favorites, onOpenFavorite, doneKp,
         </>
       )}
 
-      <AccountSettings user={user} token={token} />
+      <AccountSettings user={user} token={token} mirror={mirror} />
     </div>
   );
 }
 
 /* ---------- 账号设置：改密码 + 管理员用户管理 ---------- */
-function AccountSettings({ user, token }: { user: BlogUser; token: string }) {
+function AccountSettings({ user, token, mirror }: {
+  user: BlogUser; token: string; mirror?: boolean;
+}) {
   const queryClient = useQueryClient();
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [pwMsg, setPwMsg] = useState("");
   const [resetPw, setResetPw] = useState<Record<number, string>>({});
+  const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryMsg, setRecoveryMsg] = useState("");
 
   const changePw = useMutation({
     mutationFn: () => api.changePassword({ token, oldPassword, newPassword }),
     onSuccess: () => {
       setOldPassword("");
       setNewPassword("");
-      setPwMsg("密码已修改，其他设备上的登录已失效。");
+      setPwMsg(mirror
+        ? "本机密码已修改，其他本机登录已失效。"
+        : "密码已修改，其他设备上的登录已失效。");
     },
     onError: (e) => setPwMsg(e instanceof Error ? e.message : "修改失败"),
+  });
+  const regenerateRecovery = useMutation({
+    mutationFn: () => api.regenerateRecoveryCode({ token, password: recoveryPassword }),
+    onSuccess: (data) => {
+      setRecoveryPassword("");
+      setRecoveryCode(data.recoveryCode);
+      setRecoveryMsg(data.message);
+    },
+    onError: (e) => setRecoveryMsg(e instanceof Error ? e.message : "生成失败"),
   });
   const users = useQuery({
     queryKey: ["users", token],
@@ -582,7 +611,10 @@ function AccountSettings({ user, token }: { user: BlogUser; token: string }) {
       <SectionTitle id="me-settings" title="账号设置" />
       <form className="panel space-y-3 p-5" onSubmit={(e: FormEvent) => {
         e.preventDefault();
-        if (newPassword.length < 6) { setPwMsg("新密码至少 6 位"); return; }
+        if (
+          newPassword.length < 8 || newPassword.length > 72 ||
+          !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)
+        ) { setPwMsg("新密码需 8–72 位，并同时包含字母和数字"); return; }
         changePw.mutate();
       }}>
         <p className="text-sm font-medium">修改密码</p>
@@ -593,7 +625,7 @@ function AccountSettings({ user, token }: { user: BlogUser; token: string }) {
             onChange={(e) => setOldPassword(e.target.value)} className="input w-full" />
         </label>
         <label className="block">
-          <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">新密码（至少 6 位）</span>
+          <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">新密码（8–72 位，字母+数字）</span>
           <input {...FIELDS.changePassword.newPassword} aria-label="新密码" type="password"
             autoComplete="new-password" value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)} className="input w-full" />
@@ -604,9 +636,43 @@ function AccountSettings({ user, token }: { user: BlogUser; token: string }) {
         </button>
       </form>
 
+      {mirror && (
+        <>
+          <SectionTitle id="me-recovery" title="恢复码" />
+          <form className="panel space-y-3 p-5" onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            if (!recoveryPassword) { setRecoveryMsg("请输入当前密码"); return; }
+            regenerateRecovery.mutate();
+          }}>
+            <p className="text-sm leading-relaxed text-[var(--ink-muted)]">
+              本机账号没有服务器发邮件。忘记密码时用恢复码重置；重新生成后旧恢复码立即作废，新恢复码只显示一次。
+            </p>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">当前密码</span>
+              <input {...FIELDS.regenerateRecoveryCode.password} aria-label="当前密码"
+                type="password" autoComplete="current-password" value={recoveryPassword}
+                onChange={(e) => setRecoveryPassword(e.target.value)} className="input w-full" />
+            </label>
+            {recoveryCode && (
+              <p className="mono break-all rounded-xl p-4 text-center text-base font-bold"
+                style={{ background: "var(--surface2)", border: "1px solid var(--hairline-strong)", color: "var(--accent-hover)" }}>
+                {recoveryCode}
+              </p>
+            )}
+            {recoveryMsg && <p className="text-sm text-[var(--ink-muted)]" role="status">{recoveryMsg}</p>}
+            <button type="submit" disabled={regenerateRecovery.isPending}
+              className="btn-secondary w-full py-2.5">
+              {regenerateRecovery.isPending ? "生成中…" : "重新生成恢复码"}
+            </button>
+          </form>
+        </>
+      )}
+
+      {user.role === "admin" && <SecuritySettings token={token} mirror={mirror} />}
+
       {user.role === "admin" && (
         <>
-          <SectionTitle id="me-users" title="注册用户管理" count={users.data?.users.length} />
+          <SectionTitle id="me-users" title={mirror ? "本机用户管理" : "注册用户管理"} count={users.data?.users.length} />
           {users.isPending && <p className="text-sm text-[var(--ink-subtle)]">加载中…</p>}
           <div>
             {(users.data?.users ?? []).map((u) => (
@@ -615,7 +681,12 @@ function AccountSettings({ user, token }: { user: BlogUser; token: string }) {
                   <AvatarBadge avatar={u.avatar} nickname={u.nickname} username={u.username} size={32} />
                   <span className="text-[15px] font-medium">{displayName(u)}</span>
                   <span className="mono text-xs text-[var(--ink-tertiary)]">@{u.username}</span>
-                  <span className="badge">{u.role === "admin" ? "管理员" : "普通用户"}</span>
+                  <span className="badge">{mirror && u.role === "admin" ? "本机管理员" : u.role === "admin" ? "管理员" : "普通用户"}</span>
+                  {u.email && (
+                    <span className="break-all text-xs text-[var(--ink-subtle)]">
+                      {u.email} · {mirror ? "本机邮箱" : u.emailVerified ? "已验证" : "未验证"}
+                    </span>
+                  )}
                   {u.disabled && <span className="badge" style={{ color: "var(--danger)" }}>已禁用</span>}
                   <span className="mono text-xs text-[var(--ink-tertiary)]">{fmtDate(u.createdAt)} 注册</span>
                   {u.role !== "admin" && (
@@ -629,7 +700,7 @@ function AccountSettings({ user, token }: { user: BlogUser; token: string }) {
                   <div className="mt-2 flex gap-2">
                     <input {...FIELDS.adminManageUser.newPassword}
                       aria-label={`重置 ${u.username} 的密码`} type="text"
-                      placeholder="重置为新密码（至少 6 位）"
+                      placeholder="重置为新密码（8–72 位，字母+数字）"
                       value={resetPw[u.id] ?? ""}
                       onChange={(e) => setResetPw({ ...resetPw, [u.id]: e.target.value })}
                       className="input flex-1" style={{ minHeight: 38, fontSize: 14 }} />
@@ -646,6 +717,210 @@ function AccountSettings({ user, token }: { user: BlogUser; token: string }) {
           </div>
         </>
       )}
+    </>
+  );
+}
+
+/* ---------- 管理员注册安全 / SMTP 发信 ---------- */
+function SecuritySettings({ token, mirror }: { token: string; mirror?: boolean }) {
+  const queryClient = useQueryClient();
+  const [mode, setMode] = useState<"email" | "open" | "closed">("email");
+  const [difficulty, setDifficulty] = useState(16);
+  const [msg, setMsg] = useState("");
+  const [host, setHost] = useState("");
+  const [port, setPort] = useState(587);
+  const [secure, setSecure] = useState(false);
+  const [username, setUsername] = useState("");
+  const [smtpPassword, setSmtpPassword] = useState("");
+  const [from, setFrom] = useState("");
+  const [fromName, setFromName] = useState("RA · RalpRong（芮傲）的博客");
+  const [testTo, setTestTo] = useState("");
+
+  const authConfig = useQuery({
+    queryKey: ["auth-config", mirror ? "local" : "main"],
+    queryFn: () => api.getAuthConfig({}),
+  });
+  const mailConfig = useQuery({
+    queryKey: ["mail-config", token],
+    queryFn: () => api.adminGetMailConfig({ token }),
+    enabled: !mirror,
+  });
+  useEffect(() => {
+    if (!authConfig.data) return;
+    if (authConfig.data.mode === "open" || authConfig.data.mode === "closed") {
+      setMode(authConfig.data.mode);
+    } else {
+      setMode("email");
+    }
+    setDifficulty(authConfig.data.powDifficulty);
+  }, [authConfig.data]);
+  useEffect(() => {
+    if (!mailConfig.data) return;
+    setHost(mailConfig.data.host);
+    setPort(mailConfig.data.port || 587);
+    setSecure(mailConfig.data.secure);
+    setUsername(mailConfig.data.username);
+    setFrom(mailConfig.data.from);
+    setFromName(mailConfig.data.fromName || "RA · RalpRong（芮傲）的博客");
+    if (!testTo && mailConfig.data.from) setTestTo(mailConfig.data.from);
+  }, [mailConfig.data, testTo]);
+
+  const saveSettings = useMutation({
+    mutationFn: () => api.adminUpdateSecuritySettings({
+      token, mode, powDifficulty: difficulty,
+    }),
+    onSuccess: () => {
+      setMsg(mirror ? "本机无感知校验难度已保存。" : "注册安全设置已保存。");
+      queryClient.invalidateQueries({ queryKey: ["auth-config"] });
+    },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "保存失败"),
+  });
+  const saveMail = useMutation({
+    mutationFn: () => api.adminSaveMailConfig({
+      token, host: host.trim(), port, secure,
+      username: username.trim(), password: smtpPassword,
+      from: from.trim(), fromName: fromName.trim(),
+    }),
+    onSuccess: () => {
+      setSmtpPassword("");
+      setMsg("SMTP 配置已保存到站点私有文件，密码不会回显。");
+      queryClient.invalidateQueries({ queryKey: ["mail-config"] });
+      queryClient.invalidateQueries({ queryKey: ["auth-config"] });
+    },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "SMTP 配置保存失败"),
+  });
+  const testMail = useMutation({
+    mutationFn: () => api.adminTestMailConfig({ token, to: testTo.trim() }),
+    onSuccess: (data) => setMsg(data.message),
+    onError: (e) => setMsg(e instanceof Error ? e.message : "测试邮件发送失败"),
+  });
+
+  return (
+    <>
+      <SectionTitle id="me-security" title={mirror ? "本机注册安全" : "注册安全与发信"} />
+      <section className="panel space-y-4 p-5" aria-label="注册安全设置">
+        {mirror ? (
+          <p className="text-sm leading-relaxed text-[var(--ink-muted)]">
+            镜像/APP 使用邮箱格式注册、蜜罐、无感知 PoW、本地限流和恢复码。没有服务器，所以不能发邮箱验证码；这里只能调整这台设备的 PoW 难度。
+          </p>
+        ) : (
+          <>
+            <p className="text-sm leading-relaxed text-[var(--ink-muted)]">
+              默认邮箱验证码注册。未配置 SMTP 时注册会明确提示不可用，不会假装已发送；你也可以临时开放注册或关闭注册。无感知校验包含蜜罐、表单时长和 PoW，不用图片/滑块。
+            </p>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">注册模式</span>
+              <select aria-label="注册模式" value={mode}
+                onChange={(e) => setMode(e.target.value as typeof mode)}
+                className="input w-full">
+                <option value="email">邮箱验证码注册（推荐）</option>
+                <option value="open">临时开放注册（邮箱未验证，仍有 PoW/限流）</option>
+                <option value="closed">关闭新用户注册</option>
+              </select>
+            </label>
+            {mode === "email" && authConfig.data && !authConfig.data.emailDeliveryConfigured && (
+              <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
+                style={{ background: "var(--danger-tint)", color: "var(--danger)" }}>
+                当前尚未配置 SMTP，邮箱验证码注册和找回密码都不可用。请在下方保存发信配置并发送测试邮件。
+              </p>
+            )}
+          </>
+        )}
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">
+            无感知校验难度（10–22，默认 16；越高越抗批量注册，手机等待越久）
+          </span>
+          <input {...FIELDS.adminUpdateSecuritySettings.powDifficulty} aria-label="无感知校验难度" type="number"
+            value={difficulty}
+            onChange={(e) => setDifficulty(Math.min(22, Math.max(10, Number(e.target.value) || 16)))}
+            className="input w-full" />
+        </label>
+        <button type="button" disabled={saveSettings.isPending}
+          onClick={() => saveSettings.mutate()} className="btn-primary w-full py-2.5">
+          {saveSettings.isPending ? "保存中…" : "保存注册安全设置"}
+        </button>
+
+        {!mirror && (
+          <form className="space-y-3 pt-2" style={{ borderTop: "1px solid var(--hairline)" }}
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              if (!host.trim() || !from.trim()) {
+                setMsg("请填写 SMTP 主机和发件邮箱");
+                return;
+              }
+              saveMail.mutate();
+            }}>
+            <p className="text-sm font-medium">SMTP 发信配置</p>
+            <p className="text-[13px] leading-relaxed text-[var(--ink-subtle)]">
+              配置保存在站点私有文件，不进数据库和公开源码。独立部署可用 SMTP_* 环境变量覆盖页面配置。
+              {mailConfig.data?.configured
+                ? ` 当前已配置（来源：${mailConfig.data.source === "env" ? "环境变量" : "私有文件"}）。`
+                : " 当前未配置。"}
+            </p>
+            <div className="grid gap-3 sm:grid-cols-[1fr_130px]">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">SMTP 主机</span>
+                <input {...FIELDS.adminSaveMailConfig.host} aria-label="SMTP 主机"
+                  value={host} onChange={(e) => setHost(e.target.value)}
+                  placeholder="smtp.example.com" className="input w-full" />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">端口</span>
+                <input {...FIELDS.adminSaveMailConfig.port} aria-label="SMTP 端口"
+                  type="number" value={port}
+                  onChange={(e) => setPort(Number(e.target.value) || 587)}
+                  className="input w-full" />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-sm text-[var(--ink-muted)]">
+              <input aria-label="使用 SSL/TLS 直连" type="checkbox" checked={secure}
+                onChange={(e) => setSecure(e.target.checked)} />
+              使用 SSL/TLS 直连（465 常用；587 通常不勾，会自动 STARTTLS）
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">SMTP 用户名</span>
+                <input {...FIELDS.adminSaveMailConfig.username} aria-label="SMTP 用户名"
+                  autoComplete="username" value={username}
+                  onChange={(e) => setUsername(e.target.value)} className="input w-full" />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">
+                  SMTP 密码/授权码{mailConfig.data?.hasPassword ? "（已保存，留空不改）" : ""}
+                </span>
+                <input {...FIELDS.adminSaveMailConfig.password} aria-label="SMTP 密码或授权码"
+                  type="password" autoComplete="new-password" value={smtpPassword}
+                  onChange={(e) => setSmtpPassword(e.target.value)} className="input w-full" />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">发件邮箱</span>
+                <input {...FIELDS.adminSaveMailConfig.from} aria-label="发件邮箱" type="email"
+                  value={from} onChange={(e) => setFrom(e.target.value)} className="input w-full" />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-[var(--ink-subtle)]">发件人名称</span>
+                <input {...FIELDS.adminSaveMailConfig.fromName} aria-label="发件人名称"
+                  value={fromName} onChange={(e) => setFromName(e.target.value)}
+                  className="input w-full" />
+              </label>
+            </div>
+            <button type="submit" disabled={saveMail.isPending}
+              className="btn-primary w-full py-2.5">
+              {saveMail.isPending ? "保存中…" : "保存 SMTP 配置"}
+            </button>
+            <div className="flex gap-2">
+              <input {...FIELDS.adminTestMailConfig.to} aria-label="测试邮件收件邮箱"
+                type="email" value={testTo} onChange={(e) => setTestTo(e.target.value)}
+                placeholder="测试邮件发到哪个邮箱" className="input min-w-0 flex-1" />
+              <button type="button" disabled={testMail.isPending || !testTo.trim()}
+                onClick={() => testMail.mutate()} className="btn-secondary shrink-0 px-4">
+                {testMail.isPending ? "发送中…" : "发送测试邮件"}
+              </button>
+            </div>
+          </form>
+        )}
+        {msg && <p className="text-sm text-[var(--ink-muted)]" role="status">{msg}</p>}
+      </section>
     </>
   );
 }

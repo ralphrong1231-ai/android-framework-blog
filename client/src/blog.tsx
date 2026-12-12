@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -6,11 +6,13 @@ import type { Actions } from "../../server/src/actions";
 
 const FIELDS = actionFields<typeof Actions>();
 import { MODULES } from "./data/modules";
+import { usePowChallenge } from "./authSecurity";
 
 // 列表只带摘要；正文打开文章时按需拉（静态镜像的文章自带 body，故为可选）。
 export type Article = ApiResponse<typeof api, "getBlog">["articles"][number] & { body?: string };
 export type BlogUser = {
-  id: number; username: string; role: string; nickname: string; avatar: string;
+  id: number; username: string; email: string; emailVerified: boolean;
+  role: string; nickname: string; avatar: string;
 };
 
 export const displayName = (u: { username: string; nickname: string }) =>
@@ -76,7 +78,7 @@ export function BlogTitle({ eyebrow, title, desc }: { eyebrow?: string; title: s
 /* Android APP 下载（APK 托管在 GitHub Pages，点击一键下载） */
 export const ANDROID_APP_DOWNLOAD_URL =
   "https://ralphrong1231-ai.github.io/android-framework-study/RA-blog.apk";
-export const ANDROID_APP_META = "Android 7.0+ · 约 825 KB";
+export const ANDROID_APP_META = "Android 7.0+ · 约 1.8 MB";
 
 export function AndroidAppDownloadButton({ variant = "secondary", compact = false }: {
   variant?: "primary" | "secondary";
@@ -434,7 +436,7 @@ export function ArticlesPage({ articles, isAdmin, initialFilter, likeCounts, com
 }
 
 export function ArticlePage({ article, isAdmin, favorited, onToggleFav, likeCount, liked,
-  onToggleLike, token, user, onLogin, onEdit, onDelete, onBack }: {
+  onToggleLike, token, user, onLogin, onEdit, onDelete, onBack, mirror }: {
   article: Article;
   isAdmin: boolean;
   favorited: boolean;
@@ -448,6 +450,7 @@ export function ArticlePage({ article, isAdmin, favorited, onToggleFav, likeCoun
   onEdit: () => void;
   onDelete: () => void;
   onBack: () => void;
+  mirror?: boolean;
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   // 正文按需拉取（列表只带摘要）；静态镜像文章自带 body 时直接用。
@@ -512,17 +515,18 @@ export function ArticlePage({ article, isAdmin, favorited, onToggleFav, likeCoun
           <p className="mono py-10 text-center text-sm text-[var(--ink-subtle)]">&gt; 加载正文…</p>
         )}
       </div>
-      <CommentsSection articleId={article.id} token={token} user={user} onLogin={onLogin} />
+      <CommentsSection articleId={article.id} token={token} user={user} onLogin={onLogin} mirror={mirror} />
     </article>
   );
 }
 
 /* ---------- 文章评论 ---------- */
-function CommentsSection({ articleId, token, user, onLogin }: {
+function CommentsSection({ articleId, token, user, onLogin, mirror }: {
   articleId: number;
   token: string;
   user: BlogUser | null;
   onLogin: () => void;
+  mirror?: boolean;
 }) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState("");
@@ -576,7 +580,9 @@ function CommentsSection({ articleId, token, user, onLogin }: {
       ) : (
         <div className="panel mt-4 flex flex-wrap items-center gap-3 p-4">
           <p className="min-w-[200px] flex-1 text-sm text-[var(--ink-subtle)]">
-            登录后可以点赞、收藏、评论，还能记私人笔记、用错题本和打卡，进度跟账号同步。
+            {mirror
+              ? "登录本机账号后可以点赞、收藏、评论，还能记私人笔记、用错题本和打卡，数据保存在这台设备。"
+              : "登录后可以点赞、收藏、评论，还能记私人笔记、用错题本和打卡，进度跟账号同步。"}
           </p>
           <button type="button" onClick={onLogin} className="btn-primary shrink-0 px-5">登录 / 注册</button>
         </div>
@@ -624,9 +630,10 @@ export interface ArticleFormValues {
   body: string; status: "draft" | "published"; sourceUrl: string;
 }
 
-export function ArticleEditor({ article, token, saving, error, onSave, onCancel }: {
+export function ArticleEditor({ article, token, saving, error, onSave, onCancel, mirror }: {
   article: Article | null;
   token?: string;
+  mirror?: boolean;
   saving: boolean;
   error: string;
   onSave: (values: ArticleFormValues) => void;
@@ -654,17 +661,18 @@ export function ArticleEditor({ article, token, saving, error, onSave, onCancel 
     return (
       <ArticleEditorForm key={article.id}
         article={{ ...article, body: full.data.article.body }}
-        saving={saving} error={error} onSave={onSave} onCancel={onCancel} />
+        saving={saving} error={error} onSave={onSave} onCancel={onCancel} mirror={mirror} />
     );
   }
   return (
     <ArticleEditorForm key={article?.id ?? "new"} article={article}
-      saving={saving} error={error} onSave={onSave} onCancel={onCancel} />
+      saving={saving} error={error} onSave={onSave} onCancel={onCancel} mirror={mirror} />
   );
 }
 
-function ArticleEditorForm({ article, saving, error, onSave, onCancel }: {
+function ArticleEditorForm({ article, saving, error, onSave, onCancel, mirror }: {
   article: Article | null;
+  mirror?: boolean;
   saving: boolean;
   error: string;
   onSave: (values: ArticleFormValues) => void;
@@ -696,7 +704,9 @@ function ArticleEditorForm({ article, saving, error, onSave, onCancel }: {
   return (
     <form onSubmit={submit} className="fade-in mx-auto max-w-[820px] space-y-4">
       <BlogTitle eyebrow="管理员" title={article ? "编辑文章" : "写新文章"}
-        desc="Markdown 写作，可切换预览。草稿只有管理员看得见，发布后所有访客可见。" />
+        desc={mirror
+          ? "Markdown 写作，可切换预览。这里保存的是这台设备上的本机副本，不会自动发布到线上；要上线请到主站修改。"
+          : "Markdown 写作，可切换预览。草稿只有管理员看得见，发布后所有访客可见。"} />
       <Field label="标题">
         <input {...FIELDS.saveArticle.title} aria-label="文章标题" value={title} onChange={(e) => setTitle(e.target.value)}
           placeholder="例如：Binder 死锁排查复盘" className="input w-full" />
@@ -1072,49 +1082,270 @@ export function AboutPage({ articleCount, kpTotal, onArticles, onColumn }: {
   );
 }
 
-/* ---------- 登录 / 注册（登录后进入个人中心，见 personal.tsx） ---------- */
-export function AccountPage({ onAuthed }: {
+/* ---------- 登录 / 注册 / 找回密码（登录后进入个人中心，见 personal.tsx） ---------- */
+export function AccountPage({ onAuthed, mirror }: {
   onAuthed: (token: string, user: BlogUser) => void;
+  mirror?: boolean;
 }) {
-  const [tab, setTab] = useState<"login" | "register">("login");
+  const [tab, setTab] = useState<"login" | "register" | "reset">("login");
+  const [identifier, setIdentifier] = useState("");
+  const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
+  const [nickname, setNickname] = useState("");
   const [password, setPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [website, setWebsite] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [cooldown, setCooldown] = useState(0);
+  const [pendingAuth, setPendingAuth] = useState<{
+    token: string; user: BlogUser; recoveryCode: string; message: string;
+  } | null>(null);
+  const [pendingRecovery, setPendingRecovery] = useState<{
+    recoveryCode: string; message: string;
+  } | null>(null);
+  const formStartedAt = useRef(Date.now());
+  const interactions = useRef(0);
 
-  const auth = useMutation({
-    mutationFn: async () => tab === "login"
-      ? await api.login({ username: username.trim(), password })
-      : await api.register({ username: username.trim(), password }),
-    onSuccess: (data) => { setError(""); setPassword(""); onAuthed(data.token, data.user); },
-    onError: (e) => setError(e instanceof Error ? e.message : "操作失败，请重试"),
+  const authConfig = useQuery({
+    queryKey: ["auth-config", mirror ? "local" : "main"],
+    queryFn: () => api.getAuthConfig({}),
+    staleTime: 30 * 1000,
+  });
+  const config = authConfig.data;
+  const loginPow = usePowChallenge("login", tab === "login");
+  const registerPow = usePowChallenge("register", tab === "register");
+  const sendPow = usePowChallenge("send_code", tab === "register" || tab === "reset");
+  const resetPow = usePowChallenge("reset", tab === "reset");
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setTimeout(() => setCooldown((value) => value - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [cooldown]);
+
+  const antiBot = (pow: typeof loginPow) => ({
+    website,
+    deviceId: pow.deviceId,
+    formStartedAt: formStartedAt.current,
+    interactionCount: interactions.current,
+    pow: pow.proof ?? { challengeId: "", counter: 0 },
+  });
+  const touch = () => { interactions.current += 1; };
+  const switchTab = (next: typeof tab) => {
+    setTab(next);
+    setError("");
+    setNotice("");
+    formStartedAt.current = Date.now();
+    interactions.current = 0;
+  };
+  const validEmail = (value: string) =>
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+  const validPassword = (value: string) =>
+    value.length >= 8 && value.length <= 72 &&
+    /[A-Za-z]/.test(value) && /\d/.test(value);
+
+  const login = useMutation({
+    mutationFn: () => api.login({
+      identifier: identifier.trim(), password, ...antiBot(loginPow),
+    }),
+    onSuccess: (data) => {
+      setError(""); setPassword("");
+      onAuthed(data.token, data.user);
+    },
+    onError: (e) => {
+      setError(e instanceof Error ? e.message : "登录失败，请重试");
+      loginPow.refresh();
+    },
+  });
+  const register = useMutation({
+    mutationFn: () => api.register({
+      email: email.trim().toLowerCase(),
+      username: username.trim() || undefined,
+      nickname: nickname.trim() || undefined,
+      password,
+      verificationCode: code.trim() || undefined,
+      ...antiBot(registerPow),
+    }),
+    onSuccess: (data) => {
+      setError(""); setPassword(""); setCode("");
+      if (data.recoveryCode) {
+        setPendingAuth(data);
+      } else {
+        setNotice(data.message);
+        onAuthed(data.token, data.user);
+      }
+    },
+    onError: (e) => {
+      setError(e instanceof Error ? e.message : "注册失败，请重试");
+      registerPow.refresh();
+    },
+  });
+  const sendCode = useMutation({
+    mutationFn: () => api.sendEmailCode({
+      email: (tab === "reset" ? identifier : email).trim().toLowerCase(),
+      purpose: tab === "reset" ? "reset" : "register",
+      ...antiBot(sendPow),
+    }),
+    onSuccess: (data) => {
+      setError("");
+      setNotice(data.message);
+      if (data.ok) setCooldown(data.resendCooldownSeconds || 60);
+      sendPow.refresh();
+    },
+    onError: (e) => {
+      setError(e instanceof Error ? e.message : "验证码发送失败，请重试");
+      sendPow.refresh();
+    },
+  });
+  const reset = useMutation({
+    mutationFn: () => api.resetPassword({
+      email: identifier.trim().toLowerCase(),
+      verificationCode: code.trim(),
+      newPassword,
+      ...antiBot(resetPow),
+    }),
+    onSuccess: (data) => {
+      setError(""); setNewPassword(""); setCode("");
+      if (data.recoveryCode) {
+        setPendingRecovery(data);
+      } else {
+        setNotice(data.message);
+        switchTab("login");
+        setNotice(data.message);
+      }
+    },
+    onError: (e) => {
+      setError(e instanceof Error ? e.message : "重置失败，请重试");
+      resetPow.refresh();
+    },
   });
 
+  const requestCode = () => {
+    const target = tab === "reset" ? identifier : email;
+    if (!validEmail(target)) { setError("请输入正确的邮箱"); return; }
+    if (!sendPow.ready) { setError("无感知安全校验还没完成，请稍候"); return; }
+    setError(""); setNotice("");
+    sendCode.mutate();
+  };
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (username.trim().length < 2) { setError("用户名至少 2 个字符"); return; }
-    if (tab === "register" && password.length < 6) { setError("密码至少 6 位"); return; }
-    if (!password) { setError("请输入密码"); return; }
-    setError("");
-    auth.mutate();
+    setError(""); setNotice("");
+    if (tab === "login") {
+      if (!identifier.trim()) { setError("请输入邮箱或用户名"); return; }
+      if (!password) { setError("请输入密码"); return; }
+      if (!loginPow.ready) { setError("无感知安全校验还没完成，请稍候"); return; }
+      login.mutate();
+      return;
+    }
+    if (tab === "register") {
+      if (!validEmail(email)) { setError("请输入正确的邮箱"); return; }
+      if (username.trim() && username.trim().length < 2) {
+        setError("用户名至少 2 个字符，也可以不填"); return;
+      }
+      if (!validPassword(password)) {
+        setError("密码需 8–72 位，并同时包含字母和数字"); return;
+      }
+      if (!mirror && config?.mode === "email" && !/^\d{6}$/.test(code.trim())) {
+        setError("请输入邮箱收到的 6 位验证码"); return;
+      }
+      if (!registerPow.ready) { setError("无感知安全校验还没完成，请稍候"); return; }
+      register.mutate();
+      return;
+    }
+    if (!mirror && !validEmail(identifier)) {
+      setError("请输入注册邮箱"); return;
+    }
+    if (mirror && !identifier.trim()) {
+      setError("请输入本机账号的邮箱或用户名"); return;
+    }
+    if (!code.trim()) {
+      setError(mirror ? "请输入恢复码" : "请输入邮箱验证码"); return;
+    }
+    if (!validPassword(newPassword)) {
+      setError("新密码需 8–72 位，并同时包含字母和数字"); return;
+    }
+    if (!resetPow.ready) { setError("无感知安全校验还没完成，请稍候"); return; }
+    reset.mutate();
   };
-  const benefits = [
-    ["点赞 · 收藏 · 评论", "和站长、其他读者在文章下交流"],
-    ["私人笔记", "每个知识点都能写自己的理解，只有你看得见"],
-    ["错题本", "闪卡/抽题没记住的自动入册，反复复习到掌握"],
-    ["打卡与云同步", "进度、收藏、笔记、错题跟账号走，换设备登录还在"],
-    ["继续学习", "首页直接续上上次学到的知识点或文章"],
-  ];
+
+  const benefits = mirror
+    ? [
+        ["点赞 · 收藏 · 评论", "在本机账号下记录互动"],
+        ["私人笔记", "每个知识点都能写自己的理解，只有你看得见"],
+        ["错题本", "闪卡/抽题没记住的自动入册，反复复习到掌握"],
+        ["打卡与本机保存", "进度、收藏、笔记、错题保存在这台设备"],
+        ["继续学习", "首页直接续上上次学到的知识点或文章"],
+      ]
+    : [
+        ["点赞 · 收藏 · 评论", "和站长、其他读者在文章下交流"],
+        ["私人笔记", "每个知识点都能写自己的理解，只有你看得见"],
+        ["错题本", "闪卡/抽题没记住的自动入册，反复复习到掌握"],
+        ["打卡与云同步", "进度、收藏、笔记、错题跟账号走，换设备登录还在"],
+        ["继续学习", "首页直接续上上次学到的知识点或文章"],
+      ];
+  const activePow = tab === "login" ? loginPow : tab === "register" ? registerPow : resetPow;
+  const pending = login.isPending || register.isPending || reset.isPending;
+  const registrationBlocked = !mirror && config &&
+    (config.mode === "closed" ||
+      (config.mode === "email" && !config.emailDeliveryConfigured));
+
+  if (pendingAuth || pendingRecovery) {
+    const recoveryCode = pendingAuth?.recoveryCode ?? pendingRecovery?.recoveryCode ?? "";
+    const message = pendingAuth?.message ?? pendingRecovery?.message ?? "";
+    return (
+      <div className="fade-in mx-auto max-w-[620px]">
+        <BlogTitle eyebrow="本机账号" title="请保存恢复码"
+          desc="镜像/APP 没有服务器发邮件，恢复码是忘记密码时重置本机账号的唯一凭证。它只显示这一次，站内只保存哈希。" />
+        <section className="panel spot space-y-4 p-5" aria-label="保存恢复码">
+          <p className="text-sm leading-relaxed text-[var(--ink-muted)]">{message}</p>
+          <p className="mono break-all rounded-xl p-4 text-center text-lg font-bold tracking-wide"
+            style={{ background: "var(--surface2)", border: "1px solid var(--hairline-strong)", color: "var(--accent-hover)" }}>
+            {recoveryCode}
+          </p>
+          <button type="button" className="btn-secondary w-full py-3"
+            onClick={() => {
+              void navigator.clipboard?.writeText(recoveryCode)
+                .then(() => setNotice("恢复码已复制，请粘贴保存到安全的地方。"))
+                .catch(() => setNotice("复制失败，请手动抄下恢复码。"));
+            }}>
+            复制恢复码
+          </button>
+          {notice && <p role="status" className="text-sm" style={{ color: "var(--success)" }}>{notice}</p>}
+          <button type="button" className="btn-primary w-full py-3"
+            onClick={() => {
+              if (pendingAuth) {
+                const auth = pendingAuth;
+                setPendingAuth(null);
+                onAuthed(auth.token, auth.user);
+              } else {
+                setPendingRecovery(null);
+                switchTab("login");
+                setNotice("密码已重置，请用新密码登录。");
+              }
+            }}>
+            我已保存，继续
+          </button>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="fade-in mx-auto max-w-[760px]">
-      <BlogTitle eyebrow="账号" title={tab === "login" ? "登录" : "注册"}
-        desc="注册一个账号，这个博客就不只是能看了：你的学习轨迹会跟账号走。站长用管理员账号登录后可直接增删改全部内容。" />
+      <BlogTitle eyebrow="账号"
+        title={tab === "login" ? "登录" : tab === "register" ? "注册" : "找回密码"}
+        desc={mirror
+          ? "这是镜像/APP 的本机账号：注册、登录、点赞评论、笔记错题、进度和编辑都保存在当前设备，与主站账号不互通。用户名 ruiao 首次在本机注册会成为这台设备的管理员。"
+          : "主站账号用邮箱注册，进度、收藏、笔记和错题跟账号云同步。站长用管理员账号登录后可直接增删改全部内容。"} />
       <div className="grid gap-4 sm:grid-cols-[1fr_320px]">
         <div>
-          <div className="mb-4 flex rounded-full p-0.5" role="group" aria-label="登录或注册"
+          <div className="mb-4 flex rounded-full p-0.5" role="group" aria-label="登录、注册或找回密码"
             style={{ background: "var(--surface1)", border: "1px solid var(--hairline)" }}>
-            {([["login", "登录"], ["register", "注册"]] as const).map(([value, label]) => (
+            {([["login", "登录"], ["register", "注册"], ["reset", "找回密码"]] as const).map(([value, label]) => (
               <button key={value} type="button" aria-pressed={tab === value}
-                onClick={() => { setTab(value); setError(""); }}
+                onClick={() => switchTab(value)}
                 className="min-h-0 flex-1 rounded-full px-3 py-2 text-sm font-medium"
                 style={tab === value
                   ? { background: "linear-gradient(92deg, var(--accent), var(--accent2))", color: "var(--on-accent)", fontWeight: 650 }
@@ -1123,19 +1354,178 @@ export function AccountPage({ onAuthed }: {
               </button>
             ))}
           </div>
-          <form onSubmit={submit} className="panel spot space-y-3 p-5">
-            <Field label="用户名">
-              <input {...FIELDS.register.username} aria-label="用户名" autoComplete="username" value={username}
-                onChange={(e) => setUsername(e.target.value)} className="input w-full" />
-            </Field>
-            <Field label={tab === "register" ? "密码（至少 6 位）" : "密码"}>
-              <input {...FIELDS.register.password} aria-label="密码" type="password"
-                autoComplete={tab === "register" ? "new-password" : "current-password"}
-                value={password} onChange={(e) => setPassword(e.target.value)} className="input w-full" />
-            </Field>
+          <form onSubmit={submit} onChange={touch} onClick={touch}
+            className="panel spot space-y-3 p-5">
+            {/* 蜜罐：正常用户与读屏都不会填写，只拦截批量脚本。 */}
+            <div aria-hidden="true" style={{
+              position: "absolute", left: "-10000px", width: 1, height: 1,
+              overflow: "hidden", opacity: 0,
+            }}>
+              <label>
+                网站
+                <input aria-hidden="true" tabIndex={-1} autoComplete="off"
+                  value={website} onChange={(e) => setWebsite(e.target.value)} />
+              </label>
+            </div>
+
+            {tab === "login" && (
+              <>
+                <Field label="邮箱或用户名">
+                  <input {...FIELDS.login.identifier} aria-label="邮箱或用户名"
+                    autoComplete="username" value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)} className="input w-full" />
+                </Field>
+                <Field label="密码">
+                  <input {...FIELDS.login.password} aria-label="密码" type="password"
+                    autoComplete="current-password" value={password}
+                    onChange={(e) => setPassword(e.target.value)} className="input w-full" />
+                </Field>
+              </>
+            )}
+
+            {tab === "register" && (
+              <>
+                {authConfig.isPending && (
+                  <p className="text-sm text-[var(--ink-subtle)]">正在读取注册方式…</p>
+                )}
+                {!mirror && config?.mode === "closed" && (
+                  <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
+                    style={{ background: "var(--danger-tint)", color: "var(--danger)" }}>
+                    站长已关闭新用户注册。已有账号仍可登录。
+                  </p>
+                )}
+                {!mirror && config?.mode === "email" && !config.emailDeliveryConfigured && (
+                  <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
+                    style={{ background: "var(--danger-tint)", color: "var(--danger)" }}>
+                    站长尚未配置 SMTP 发信通道，暂时无法发送邮箱验证码。管理员登录后可在个人中心配置发信，或临时开放注册。
+                  </p>
+                )}
+                {!mirror && config?.mode === "open" && (
+                  <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
+                    style={{ background: "var(--accent-tint)", color: "var(--ink-muted)" }}>
+                    站长当前临时开放注册：仍有无感知校验和限流，但邮箱暂未验证。
+                  </p>
+                )}
+                {mirror && (
+                  <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
+                    style={{ background: "var(--accent-tint)", color: "var(--ink-muted)" }}>
+                    本机注册不需要邮箱验证码。注册成功后会生成恢复码，请务必保存；清除浏览器数据或卸载 APP 会删除本机账号数据。
+                  </p>
+                )}
+                <Field label="邮箱">
+                  <input {...FIELDS.register.email} aria-label="邮箱" type="email"
+                    autoComplete="email" value={email}
+                    onChange={(e) => setEmail(e.target.value)} className="input w-full" />
+                </Field>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="用户名（可选）">
+                    <input {...FIELDS.register.username} aria-label="用户名（可选）"
+                      autoComplete="username" value={username}
+                      onChange={(e) => setUsername(e.target.value)} className="input w-full"
+                      placeholder="不填则用邮箱前缀" />
+                  </Field>
+                  <Field label="昵称（可选）">
+                    <input {...FIELDS.register.nickname} aria-label="昵称（可选）"
+                      autoComplete="nickname" value={nickname}
+                      onChange={(e) => setNickname(e.target.value)} className="input w-full" />
+                  </Field>
+                </div>
+                <Field label="密码（8–72 位，字母+数字）">
+                  <input {...FIELDS.register.password} aria-label="密码" type="password"
+                    autoComplete="new-password" value={password}
+                    onChange={(e) => setPassword(e.target.value)} className="input w-full" />
+                </Field>
+                {!mirror && config?.mode === "email" && (
+                  <Field label="邮箱验证码（10 分钟有效）">
+                    <div className="flex gap-2">
+                      <input {...FIELDS.register.verificationCode} aria-label="邮箱验证码"
+                        inputMode="numeric" autoComplete="one-time-code" value={code}
+                        onChange={(e) => setCode(e.target.value)} className="input min-w-0 flex-1"
+                        placeholder="6 位数字" />
+                      <button type="button" onClick={requestCode}
+                        disabled={sendCode.isPending || cooldown > 0 || !config.emailDeliveryConfigured}
+                        className="btn-secondary shrink-0 px-4">
+                        {cooldown > 0 ? `${cooldown} 秒后重发` : sendCode.isPending ? "发送中…" : "发送验证码"}
+                      </button>
+                    </div>
+                  </Field>
+                )}
+              </>
+            )}
+
+            {tab === "reset" && (
+              <>
+                <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
+                  style={{ background: "var(--accent-tint)", color: "var(--ink-muted)" }}>
+                  {mirror
+                    ? "本机账号无法发邮件找回密码。请输入注册时保存的恢复码；重置成功后会生成新恢复码，旧恢复码和旧登录都会失效。"
+                    : "输入注册邮箱并发送验证码。无论邮箱是否已注册，页面提示都相同；重置成功后全部旧登录失效。"}
+                </p>
+                {!mirror && config && !config.emailDeliveryConfigured && (
+                  <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
+                    style={{ background: "var(--danger-tint)", color: "var(--danger)" }}>
+                    站长尚未配置 SMTP 发信通道，暂时无法发送找回密码验证码。
+                  </p>
+                )}
+                <Field label={mirror ? "邮箱或用户名" : "注册邮箱"}>
+                  <input {...FIELDS.resetPassword.email} aria-label={mirror ? "邮箱或用户名" : "注册邮箱"}
+                    type={mirror ? "text" : "email"} autoComplete="username" value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)} className="input w-full" />
+                </Field>
+                <Field label={mirror ? "恢复码" : "邮箱验证码（10 分钟有效）"}>
+                  <div className="flex gap-2">
+                    <input {...FIELDS.resetPassword.verificationCode}
+                      aria-label={mirror ? "恢复码" : "邮箱验证码"}
+                      inputMode={mirror ? "text" : "numeric"}
+                      autoComplete="one-time-code" value={code}
+                      onChange={(e) => setCode(e.target.value)} className="input min-w-0 flex-1"
+                      placeholder={mirror ? "RA-XXXX-XXXX-XXXX-XXXX" : "6 位数字"} />
+                    {!mirror && (
+                      <button type="button" onClick={requestCode}
+                        disabled={sendCode.isPending || cooldown > 0 || !config?.emailDeliveryConfigured}
+                        className="btn-secondary shrink-0 px-4">
+                        {cooldown > 0 ? `${cooldown} 秒后重发` : sendCode.isPending ? "发送中…" : "发送验证码"}
+                      </button>
+                    )}
+                  </div>
+                </Field>
+                <Field label="新密码（8–72 位，字母+数字）">
+                  <input {...FIELDS.resetPassword.newPassword} aria-label="新密码" type="password"
+                    autoComplete="new-password" value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)} className="input w-full" />
+                </Field>
+              </>
+            )}
+
+            <div className="flex items-center gap-2 text-[13px] text-[var(--ink-subtle)]" role="status">
+              <span className="pulse-dot" aria-hidden="true" />
+              <span>{activePow.statusText}，不用看图或滑块。</span>
+              {activePow.status === "error" && (
+                <button type="button" onClick={activePow.refresh}
+                  className="min-h-0 font-medium" style={{ color: "var(--accent-hover)" }}>
+                  重试
+                </button>
+              )}
+            </div>
+            {notice && (
+              <p role="status" className="text-sm leading-relaxed" style={{ color: "var(--success)" }}>
+                {notice}
+              </p>
+            )}
             <ErrorText text={error} />
-            <button type="submit" disabled={auth.isPending} className="btn-primary w-full py-3">
-              {auth.isPending ? "处理中…" : tab === "login" ? "登录" : "注册并登录"}
+            <button type="submit"
+              disabled={pending || !activePow.ready ||
+                (tab === "register" && !!registrationBlocked)}
+              className="btn-primary w-full py-3">
+              {pending
+                ? "处理中…"
+                : !activePow.ready
+                  ? "安全校验中…"
+                  : tab === "login"
+                    ? "登录"
+                    : tab === "register"
+                      ? mirror ? "注册本机账号" : "注册并登录"
+                      : "重置密码"}
             </button>
           </form>
         </div>
@@ -1149,6 +1539,11 @@ export function AccountPage({ onAuthed }: {
               </li>
             ))}
           </ul>
+          <p className="mt-4 text-[13px] leading-relaxed text-[var(--ink-subtle)]">
+            {mirror
+              ? "本机账号与主站账号不互通；换设备或清除浏览器数据后，本机数据不会自动跟过去。"
+              : "镜像/APP 里是独立的本机账号，与主站账号不互通；主站数据跟账号云同步。"}
+          </p>
         </aside>
       </div>
     </div>
@@ -1159,8 +1554,9 @@ export interface KpFormValues {
   moduleId: number; question: string; answer: string; detail: string;
   keywords: string; extra: string; deep: string; isReal: boolean;
 }
-export function KpEditor({ title, initial, saving, error, onSave, onCancel }: {
+export function KpEditor({ title, initial, saving, error, onSave, onCancel, mirror }: {
   title: string;
+  mirror?: boolean;
   initial: KpFormValues;
   saving: boolean;
   error: string;
@@ -1179,7 +1575,9 @@ export function KpEditor({ title, initial, saving, error, onSave, onCancel }: {
   return (
     <form onSubmit={submit} className="fade-in mx-auto max-w-[820px] space-y-4">
       <BlogTitle eyebrow="管理员 · 知识点" title={title}
-        desc="保存后立即生效，不用碰 GitHub。详解版留空则首次打开时自动生成；填了就以你写的为准。" />
+        desc={mirror
+          ? "保存到这台设备并立即生效，不会自动发布到线上；要上线请到主站修改。详解版可在这里手写覆盖。"
+          : "保存后立即生效，不用碰 GitHub。详解版留空则登录后首次打开时生成；填了就以你写的为准。"} />
       <div className="grid grid-cols-2 gap-3">
         <Field label="所属模块">
           <select aria-label="所属模块" value={form.moduleId}
@@ -1214,7 +1612,7 @@ export function KpEditor({ title, initial, saving, error, onSave, onCancel }: {
         <textarea {...FIELDS.saveKp.extra} aria-label="易错点与追问" value={form.extra} rows={3}
           onChange={(e) => set({ extra: e.target.value })} className="input w-full" />
       </Field>
-      <Field label="详解版（手写覆盖，留空自动生成）">
+      <Field label={mirror ? "详解版（手写覆盖本机内容）" : "详解版（手写覆盖，留空自动生成）"}>
         <textarea {...FIELDS.saveKp.deep} aria-label="详解版内容" value={form.deep} rows={8}
           placeholder="核心结论→原理拆解→完整流程/源码走读→真实例子→易混对比→追问链→一句话收束。零废话。"
           onChange={(e) => set({ deep: e.target.value })} className="input w-full" />
@@ -1266,7 +1664,7 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
         </p>
         <p className="mt-2 text-sm leading-relaxed text-[var(--ink-subtle)]">
           按「核心结论 → 原理拆解 → 源码走读 → 真实例子 → 易混对比 → 追问链」逐段写，
-          每句都要有信息量。{mirror ? "详解内容已随镜像同步。" : "首次生成约需半分钟，之后直接读缓存。"}
+          每句都要有信息量。{mirror ? "详解内容已随镜像同步。" : "已缓存时直接读；未缓存时登录后生成约需半分钟。"}
         </p>
       </section>
     );
@@ -1277,7 +1675,9 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
         <p className="text-[15px] leading-[1.8]" style={{ color: "var(--danger)" }}>
           详解版生成失败：{deep.error instanceof Error ? deep.error.message : "请重试"}
         </p>
-        <button type="button" onClick={regenerate} className="btn-secondary mt-3">重试生成</button>
+        {!mirror && (
+          <button type="button" onClick={regenerate} className="btn-secondary mt-3">重试生成</button>
+        )}
       </section>
     );
   }
@@ -1288,11 +1688,15 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
         <p className="eyebrow mb-2" style={{ color: "var(--accent-hover)" }}>详解版</p>
         <p className="text-[15px] leading-[1.8] text-[var(--ink-muted)]">
           {mirror
-            ? "这个知识点的详解版还没同步到镜像，先看全面版讲解，内容一致、只是没那么细。"
-            : "这个知识点的详解版还没生成。登录后打开即可生成并永久缓存，之后所有访客都能直接看。"}
+            ? "这个知识点的详解版还没同步到镜像。先看全面版讲解；本机管理员也可在编辑知识点时手写详解。"
+            : token
+              ? "这个知识点的详解版还没生成。点下方按钮生成并缓存，之后所有访客都能直接看。"
+              : "这个知识点的详解版还没生成。登录后即可生成并缓存，之后所有访客都能直接看。"}
         </p>
         {!mirror && (
-          <button type="button" onClick={onLogin} className="btn-primary mt-4">登录后生成详解版</button>
+          <button type="button" onClick={token ? regenerate : onLogin} className="btn-primary mt-4">
+            {token ? "生成详解版" : "登录后生成详解版"}
+          </button>
         )}
       </section>
     );
@@ -1347,7 +1751,7 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
         <p className="eyebrow mb-2">一句话收束</p>
         <p className="text-[16px] leading-[1.8]" style={{ color: "var(--ink)" }}>{d.summary}</p>
       </section>
-      {isAdmin && (
+      {isAdmin && !mirror && (
         <button type="button" onClick={regenerate} className="btn-secondary mt-4">
           不满意？重新生成详解版
         </button>
