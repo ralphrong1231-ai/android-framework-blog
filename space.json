@@ -1,7 +1,7 @@
 {
-  "description": "Android Framework 面试学习：Linear 风格深/浅双主题，左侧目录+专注阅读页+闪卡背诵，28模块254知识点、77道真题、项目经验库、模拟记录与进度打勾。",
+  "description": "芮傲（RalpRong，简写 RA）的个人博客：AOSP 项目实战/故障复盘文章、分类标签、关于；Android Framework 面试学习为其中一个专栏（28模块254知识点三档、77真题、项目卡）；注册登录、管理员 ruiao 页面内增删改、收藏与个人进度。赛博霓虹风。",
   "entry": "client/dist/index.html",
-  "name": "Android Framework 面试学习计划",
+  "name": "RA · RalpRong（芮傲）的博客",
   "platformVersion": 33,
   "runtime": "typescript",
   "slug": "android-framework-mian-shi-xue-xi-ji-hua"

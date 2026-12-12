@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "suzuki-blog",
+      "name": "ra-ralprong-blog",
       "dependencies": {
         "@hatch/space-sdk": "file:./standalone/sdk-package",
         "@tanstack/react-query": "5.100.10",

@@ -1,4 +1,4 @@
-# Suzuki 博客独立部署镜像：Bun 运行时，一个进程 serve 前端 + 接口 + SQLite
+# RA · RalpRong（芮傲）博客独立部署镜像：Bun 运行时，一个进程 serve 前端 + 接口 + SQLite
 FROM oven/bun:1.3
 WORKDIR /app
 COPY package.json ./
