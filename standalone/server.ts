@@ -1,8 +1,9 @@
 // 独立服务器：Bun + SQLite（drizzle），一个进程同时 serve 前端与 /actions 接口。
 // 启动：bun standalone/server.ts（环境变量见 .env.example）
-// 安全：HttpOnly Cookie 会话、Origin 检查、真实 IP 限流注入、安全响应头、
-// 错误打码、请求体大小限制。SMTP 由 server/src/privileged.ts 读取
-// SMTP_* 环境变量或 .private/mail-config.json。
+// 安全：同源 HttpOnly Cookie 会话；跨域（GitHub 镜像/APP）CORS 白名单 +
+// Authorization: Bearer token（不下发 Cookie）；Origin 检查、真实 IP 限流
+// 注入、安全响应头、错误打码、请求体大小限制。SMTP 由
+// server/src/privileged.ts 读取 SMTP_* 环境变量或 .private/mail-config.json。
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
@@ -140,7 +141,24 @@ function jsonResponse(
     headers: { ...securityHeaders(), ...extraHeaders },
   });
 }
-function originAllowed(req: Request): boolean {
+// 跨域白名单：GitHub 镜像域名 + APP WebView 常见来源（在线加载镜像时与镜像
+// 同源；离线包 file:// 的 Origin 为 "null"，Capacitor 类壳为 localhost）。
+// 可用 CORS_ALLOWED_ORIGINS（逗号分隔）追加。跨域只认 Bearer token，不认
+// Cookie，所以放行这些来源不会把会话暴露给其他站点。
+const DEFAULT_CORS_ORIGINS = [
+  "https://ralphrong1231-ai.github.io",
+  "https://localhost",
+  "http://localhost",
+  "capacitor://localhost",
+  "ionic://localhost",
+  "null",
+];
+const corsOrigins = new Set([
+  ...DEFAULT_CORS_ORIGINS,
+  ...(process.env.CORS_ALLOWED_ORIGINS ?? "")
+    .split(",").map((value) => value.trim()).filter(Boolean),
+]);
+function isSameOrigin(req: Request): boolean {
   const origin = req.headers.get("origin");
   if (!origin) return true;
   try {
@@ -149,6 +167,33 @@ function originAllowed(req: Request): boolean {
     return false;
   }
 }
+function corsOrigin(req: Request): string | null {
+  const origin = req.headers.get("origin");
+  if (!origin || isSameOrigin(req)) return null;
+  return corsOrigins.has(origin) ? origin : null;
+}
+function originAllowed(req: Request): boolean {
+  const origin = req.headers.get("origin");
+  if (!origin) return true;
+  return isSameOrigin(req) || corsOrigins.has(origin);
+}
+function corsHeaders(req: Request): Record<string, string> {
+  const origin = corsOrigin(req);
+  if (!origin) return {};
+  return {
+    "access-control-allow-origin": origin,
+    "access-control-allow-methods": "POST, OPTIONS",
+    "access-control-allow-headers": "content-type, authorization",
+    "access-control-max-age": "86400",
+    vary: "Origin",
+  };
+}
+function bearerToken(req: Request): string {
+  const header = req.headers.get("authorization") ?? "";
+  return header.toLowerCase().startsWith("bearer ")
+    ? header.slice(7).trim()
+    : "";
+}
 
 const distIndex = join(root, "dist", "index.html");
 const server = Bun.serve({
@@ -156,27 +201,38 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === "/actions") {
+      if (req.method === "OPTIONS") {
+        // CORS 预检：只回白名单来源，其余不带 CORS 头（浏览器自然拦截）。
+        return new Response(null, {
+          status: 204,
+          headers: { ...securityHeaders(), ...corsHeaders(req) },
+        });
+      }
       if (req.method !== "POST") {
-        return jsonResponse({ message: "方法不允许" }, 405);
+        return jsonResponse({ message: "方法不允许" }, 405, corsHeaders(req));
       }
       if (!originAllowed(req)) {
         return jsonResponse({ message: "请求来源不允许" }, 403);
       }
+      const crossOrigin = corsOrigin(req) !== null;
       const contentLength = Number(req.headers.get("content-length") || 0);
       if (contentLength > 3 * 1024 * 1024) {
-        return jsonResponse({ message: "请求内容太大" }, 413);
+        return jsonResponse({ message: "请求内容太大" }, 413, corsHeaders(req));
       }
       try {
         const text = await req.text();
         if (text.length > 3 * 1024 * 1024) {
-          return jsonResponse({ message: "请求内容太大" }, 413);
+          return jsonResponse({ message: "请求内容太大" }, 413, corsHeaders(req));
         }
         const { action, args } = JSON.parse(text || "{}");
         const def = (Actions as Record<string, any>)[action];
-        if (!def) return jsonResponse({ message: "未知操作" }, 404);
+        if (!def) return jsonResponse({ message: "未知操作" }, 404, corsHeaders(req));
         const parsed = def.request.parse(args ?? {});
-        // 独立部署只认 HttpOnly Cookie，忽略前端传来的 token，防会话固定。
-        parsed.token = cookieValue(req, "fw_session") || undefined;
+        // 会话来源：同源只认 HttpOnly Cookie（忽略前端 token，防会话固定）；
+        // 跨域镜像/APP 认 Authorization: Bearer（兼容 body 里的 token）。
+        parsed.token = crossOrigin
+          ? bearerToken(req) || parsed.token || undefined
+          : cookieValue(req, "fw_session") || undefined;
         const ctx = {
           db: () => db,
           inference: { complete: inferenceComplete },
@@ -199,35 +255,38 @@ const server = Bun.serve({
           },
         };
         const result = def.response.parse(await def.handler(ctx, parsed));
-        const headers: Record<string, string> = {};
-        if (result && typeof result === "object" && "token" in result) {
+        const headers: Record<string, string> = { ...corsHeaders(req) };
+        if (!crossOrigin && result && typeof result === "object" && "token" in result) {
           const token = String(result.token ?? "");
           if (token) {
             headers["set-cookie"] = sessionCookie(req, token, 30 * 24 * 3600);
           }
-          // token 只进 HttpOnly Cookie，不暴露给前端脚本。
+          // 同源 token 只进 HttpOnly Cookie，不暴露给前端脚本。
+          // 跨域镜像/APP 则把 token 回给前端存 localStorage，后续走 Bearer。
           result.token = "";
         }
-        if (action === "logout" || action === "resetPassword") {
+        if (!crossOrigin && (action === "logout" || action === "resetPassword")) {
           headers["set-cookie"] = sessionCookie(req, "", 0);
         }
         return jsonResponse(result, 200, headers);
       } catch (e: any) {
         if (Array.isArray(e?.issues) && e.issues[0]?.message) {
-          return jsonResponse({ message: e.issues[0].message }, 400);
+          return jsonResponse({ message: e.issues[0].message }, 400, corsHeaders(req));
         }
         if (e instanceof UserFacingError) {
-          return jsonResponse({ message: e.message }, 400);
+          return jsonResponse({ message: e.message }, 400, corsHeaders(req));
         }
         console.error(
           "action failed",
           e instanceof Error ? `${e.name}: ${e.message}` : "unknown",
         );
-        return jsonResponse({ message: "服务器错误，请稍后再试" }, 500);
+        return jsonResponse({ message: "服务器错误，请稍后再试" }, 500, corsHeaders(req));
       }
     }
     if (url.pathname === "/healthz") {
-      return new Response("ok", { headers: securityHeaders() });
+      return new Response("ok", {
+        headers: { ...securityHeaders(), ...corsHeaders(req) },
+      });
     }
     if (existsSync(distIndex)) {
       return new Response(readFileSync(distIndex), {
