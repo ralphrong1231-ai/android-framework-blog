@@ -394,6 +394,8 @@ async function authConfig(ctx: Ctx, db: Db) {
     powDifficulty: settings.powDifficulty,
     codeTtlSeconds: CODE_TTL_SECONDS,
     resendCooldownSeconds: CODE_RESEND_COOLDOWN_SECONDS,
+    // 镜像/APP 据此判断 NAS 后端是否可达（不可达时静态层回 online=false 并降级阅读）。
+    backend: { online: true, label: "服务端" },
   };
 }
 
@@ -837,6 +839,7 @@ export const Actions = {
       likeCounts: z.record(z.string(), z.number()),
       commentCounts: z.record(z.string(), z.number()),
       likedArticleIds: z.array(z.number()),
+      backend: z.object({ online: z.boolean(), label: z.string() }),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -873,6 +876,7 @@ export const Actions = {
         likedArticleIds: user
           ? likes.filter((l) => l.userId === user.id).map((l) => l.articleId)
           : [],
+        backend: { online: true, label: "服务端" },
       };
     },
   }),
@@ -1078,6 +1082,7 @@ export const Actions = {
       mode: z.string(), registrationOpen: z.boolean(),
       emailDeliveryConfigured: z.boolean(), powDifficulty: z.number(),
       codeTtlSeconds: z.number(), resendCooldownSeconds: z.number(),
+      backend: z.object({ online: z.boolean(), label: z.string() }),
     }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
@@ -1117,6 +1122,7 @@ export const Actions = {
       ok: z.boolean(), mode: z.string(), registrationOpen: z.boolean(),
       emailDeliveryConfigured: z.boolean(), powDifficulty: z.number(),
       codeTtlSeconds: z.number(), resendCooldownSeconds: z.number(),
+      backend: z.object({ online: z.boolean(), label: z.string() }),
       message: z.string(),
     }),
     async handler(ctx, args) {
@@ -1470,6 +1476,7 @@ export const Actions = {
       mode: z.string(), registrationOpen: z.boolean(),
       emailDeliveryConfigured: z.boolean(), powDifficulty: z.number(),
       codeTtlSeconds: z.number(), resendCooldownSeconds: z.number(),
+      backend: z.object({ online: z.boolean(), label: z.string() }),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
