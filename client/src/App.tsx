@@ -19,7 +19,7 @@ import {
 } from "./data/knowledge";
 import {
   AccountPage, AndroidAppDownloadButton, ANDROID_APP_DOWNLOAD_URL, ANDROID_APP_META, ArticleEditor, ArticlePage,
-  MAIN_SITE_URL,
+  NAS_SITE_URL,
   ArticleRow, ArticlesPage, AboutPage,
   AvatarBadge, CategoriesPage, DeepView, KpEditor, PROFILE, ProfileMetaChips, SkillChips,
   displayName, fmtDate,
@@ -388,7 +388,7 @@ const NAV_ITEMS: { kind: View["kind"]; label: string; icon: string }[] = [
 
 export function App({ blog = false }: { blog?: boolean }) {
   const queryClient = useQueryClient();
-  const mirror = blog; // GitHub 静态镜像/APP：已有本机账号可登录，数据保存在当前设备；新注册统一主站邮箱验证码
+  const mirror = blog; // GitHub 静态镜像/APP：账号与个人数据走 NAS 后端统一同步，文章/知识点内嵌兜底离线阅读
   const [token, setToken] = useState<string>(() => loadLocal<string>("fw-token", ""));
   const state = useQuery({
     queryKey: ["state", token],
@@ -818,6 +818,18 @@ export function App({ blog = false }: { blog?: boolean }) {
         </header>
 
         <main className={`mx-auto w-full max-w-[920px] px-4 pt-6 sm:px-6 sm:pt-8 ${inReading ? "pb-32" : "pb-28 lg:pb-16"}`}>
+          {mirror && blogData.data?.backend && !blogData.data.backend.online && (
+            <div role="status" className="mb-4 flex flex-wrap items-center gap-2 rounded-xl px-4 py-3 text-sm leading-relaxed"
+              style={{ background: "var(--danger-tint)", color: "var(--danger)", border: "1px solid var(--danger)" }}>
+              <span className="min-w-[220px] flex-1">
+                NAS 后端暂时不可达：正在显示镜像内嵌内容，文章和知识点仍可阅读；登录、注册与云同步恢复后可用。
+              </span>
+              <button type="button" className="btn-secondary shrink-0 px-4 py-2"
+                onClick={() => { void blogData.refetch(); void state.refetch(); }}>
+                重试连接
+              </button>
+            </div>
+          )}
           <div key={pageKey} className={inReading ? "fade-soft" : "fade-in"}>
           {state.isPending ? (
             <p className="py-20 text-center text-sm text-[var(--ink-subtle)]">加载中…</p>
@@ -1151,11 +1163,11 @@ export function App({ blog = false }: { blog?: boolean }) {
                 <button type="button" className="min-h-0 text-[var(--ink-subtle)]"
                   onClick={() => go({ kind: "about" })}>关于</button>
                 {mirror && (
-                  <a href={MAIN_SITE_URL} target="_blank" rel="noreferrer"
-                    aria-label="一键跳转主站（需登录 Muse 账号打开）"
+                  <a href={NAS_SITE_URL} target="_blank" rel="noreferrer"
+                    aria-label="打开 NAS 站（统一账号）"
                     className="inline-flex items-center gap-1 font-medium no-underline"
                     style={{ color: "var(--accent-hover)", textShadow: "0 0 12px var(--glow-cyan)" }}>
-                    主站
+                    NAS 站
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                       strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M7 17 17 7" /><path d="M8 7h9v9" />
@@ -1264,7 +1276,7 @@ function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, art
             Android 系统工程师 · 现居深圳
           </span>
           <span className="mt-0.5 block text-[13px] leading-relaxed text-[var(--ink-tertiary)]">
-            {blog ? "镜像/APP · 本机账号可用" : "项目实战、故障复盘与系统笔记"}
+            {blog ? "镜像/APP · NAS 统一账号" : "项目实战、故障复盘与系统笔记"}
           </span>
         </button>
       </div>
@@ -1300,7 +1312,7 @@ function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, art
             )}
             <span className="min-w-0 truncate">
               {user
-                ? `${displayName(user)}${user.role === "admin" ? blog ? " · 本机管理员" : " · 管理员" : " · 个人中心"}`
+                ? `${displayName(user)}${user.role === "admin" ? " · 管理员" : " · 个人中心"}`
                 : "登录 / 注册"}
             </span>
         </button>
@@ -1521,12 +1533,13 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, user, history
           </dl>
           {mirror && (
             <p className="mt-5 text-[13px] leading-relaxed text-[var(--ink-tertiary)]">
-              这是 GitHub 镜像/APP 版：新账号统一到主站用邮箱验证码注册；已有本机账号可继续登录，点赞评论、笔记错题、进度与编辑保存在当前设备，与主站账号不互通。
-              <a href={MAIN_SITE_URL} target="_blank" rel="noreferrer"
-                aria-label="一键跳转主站（需登录 Muse 账号打开）"
+              这是 GitHub 镜像/APP 版：账号与 NAS 站统一，邮箱验证码注册、登录、找回密码都在这里完成，
+              收藏、进度、笔记和错题跟账号云同步；NAS 不可达时文章与知识点仍可离线阅读。
+              <a href={NAS_SITE_URL} target="_blank" rel="noreferrer"
+                aria-label="打开 NAS 站（统一账号）"
                 className="ml-1.5 font-medium no-underline"
                 style={{ color: "var(--accent-hover)", textShadow: "0 0 12px var(--glow-cyan)" }}>
-                一键跳转主站 ↗
+                NAS 站 ↗
               </a>
             </p>
           )}
@@ -1579,7 +1592,7 @@ function BlogHome({ mirror, articles, progress, doneKp, pct, mode, user, history
           <p className="min-w-[240px] flex-1 text-sm leading-[1.8] text-[var(--ink-muted)]">
             <span className="font-semibold text-[var(--ink)]">注册一个账号，博客就不只是能看了：</span>
             {mirror
-              ? "新账号请到主站用邮箱验证码注册；已有本机账号登录后，点赞评论、私人笔记、错题本、学习打卡和进度保存在这台设备。"
+              ? "在这里用邮箱验证码注册即可，账号与 NAS 站统一；点赞评论、私人笔记、错题本、学习打卡和进度跟账号云同步。"
               : "点赞评论、私人笔记、错题本、学习打卡，进度跟账号云同步，换设备登录还在。"}
           </p>
           <button type="button" className="btn-primary shrink-0 px-5"
@@ -1896,7 +1909,7 @@ function Home({ blog, progress, doneKp, pct, mode, onKp, onModule, onNavigate }:
             { view: { kind: "projects" } as View, icon: I.folder, title: "项目经验库", desc: `${PROJECTS.length} 张真实项目卡：背景、难点、方案、预判追问` },
             { view: { kind: "mock" } as View, icon: I.chat, title: "面试模拟", desc: "四种场次计划与每场得分、复盘记录" },
             { view: { kind: "bank" } as View, icon: I.list, title: "77 道真题题库", desc: "三场真实面试提取，标注失分点" },
-            { view: { kind: "account" } as View, icon: I.star, title: "错题本 · 个人中心", desc: blog ? "没记住的题、私人笔记、打卡与进度，登录本机账号后保存在这台设备" : "没记住的题、私人笔记、打卡与进度，登录后跟账号同步" },
+            { view: { kind: "account" } as View, icon: I.star, title: "错题本 · 个人中心", desc: "没记住的题、私人笔记、打卡与进度，登录后跟账号同步" },
           ].map((item) => (
             <button key={item.title} type="button" onClick={() => onNavigate(item.view)}
               className="row-hover flex w-full items-center gap-3.5 px-4 py-3.5 text-left"
@@ -2500,7 +2513,7 @@ function SearchResults({ query, progress, onKp, onModule, onQuestion, onProject,
   token: string;
   onArticle: (id: number) => void;
 }) {
-  // 主站走服务端全文搜索，镜像/APP 走本机全文搜索；本地标题/标签命中先即时显示，结果回来后合并去重。
+  // 服务端全文搜索（镜像/APP 走 NAS，断网回退内嵌文章）；本地标题/标签命中先即时显示，结果回来后合并去重。
   const serverSearch = useQuery({
     queryKey: ["searchArticles", query, token],
     queryFn: () => api.searchArticles({ token: token || undefined, query }),
@@ -3175,9 +3188,7 @@ function Mock({ records, loadError, token, canEdit, loggedIn, mirror, onLogin, o
       {!canEdit && (
         <div className="panel flex flex-wrap items-center gap-3 p-4">
           <p className="min-w-[220px] flex-1 text-sm text-[var(--ink-subtle)]">
-            {mirror
-              ? "登录本机账号后可以记录自己的模拟面试（得分、复盘要点），保存在这台设备，也会出现在个人中心。"
-              : "登录后可以记录自己的模拟面试（得分、复盘要点），跟账号同步，也会出现在个人中心。"}
+            登录后可以记录自己的模拟面试（得分、复盘要点），跟账号同步，也会出现在个人中心。
           </p>
           <button type="button" onClick={onLogin} className="btn-primary shrink-0 px-5">
             登录 / 注册
@@ -3186,9 +3197,7 @@ function Mock({ records, loadError, token, canEdit, loggedIn, mirror, onLogin, o
       )}
       {canEdit && loggedIn && (
         <p className="mb-3 text-sm text-[var(--ink-subtle)]">
-          {mirror
-            ? "这是你的本机模拟记录，保存在这台设备，个人中心也能看到。"
-            : "这是你的模拟记录，跟账号同步，个人中心也能看到。"}
+          这是你的模拟记录，跟账号同步，个人中心也能看到。
         </p>
       )}
       {canEdit && (

@@ -100,20 +100,19 @@ export function AndroidAppDownloadButton({ variant = "secondary", compact = fals
   );
 }
 
-/* 主站（Muse 部署，完整功能版；打开需登录 Muse 账号）。
-   镜像/APP 没有服务器：新账号邮箱验证码注册、云同步都在主站，
-   非主站各处用这个地址一键跳转（新窗口/外部浏览器打开）。 */
-export const MAIN_SITE_URL =
-  "https://muse.ai/library/artifacts/android-framework-mian-shi-xue-xi-ji-hua";
+/* NAS 站（芮傲绿联 NAS + Tailscale Funnel 公网 HTTPS）：镜像/APP 的统一账号后端。
+   镜像/APP 直接调用 NAS API 注册/登录/云同步，与 NAS 站同一账号；
+   这里保留一键打开 NAS 站的入口（新窗口/外部浏览器）。 */
+export const NAS_SITE_URL = "https://crossdesk-nas.tail17f146.ts.net/";
 
-export function MainSiteButton({ label = "一键跳转主站", variant = "primary", full = false }: {
+export function NasSiteButton({ label = "打开 NAS 站", variant = "primary", full = false }: {
   label?: string;
   variant?: "primary" | "secondary";
   full?: boolean;
 }) {
   return (
-    <a href={MAIN_SITE_URL} target="_blank" rel="noreferrer"
-      aria-label={`${label}（需登录 Muse 账号打开）`}
+    <a href={NAS_SITE_URL} target="_blank" rel="noreferrer"
+      aria-label={`${label}（NAS 统一账号站）`}
       className={`${variant === "primary" ? "btn-primary" : "btn-secondary"} inline-flex items-center justify-center gap-2 no-underline ${full ? "w-full py-3" : "px-5 py-3"}`}>
       {label}
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -605,7 +604,7 @@ function CommentsSection({ articleId, token, user, onLogin, mirror }: {
         <div className="panel mt-4 flex flex-wrap items-center gap-3 p-4">
           <p className="min-w-[200px] flex-1 text-sm text-[var(--ink-subtle)]">
             {mirror
-              ? "登录本机账号后可以点赞、收藏、评论，还能记私人笔记、用错题本和打卡，数据保存在这台设备。"
+              ? "登录后可以点赞、收藏、评论，还能记私人笔记、用错题本和打卡；账号与 NAS 站统一，数据跟账号云同步。"
               : "登录后可以点赞、收藏、评论，还能记私人笔记、用错题本和打卡，进度跟账号同步。"}
           </p>
           <button type="button" onClick={onLogin} className="btn-primary shrink-0 px-5">登录 / 注册</button>
@@ -729,7 +728,7 @@ function ArticleEditorForm({ article, saving, error, onSave, onCancel, mirror }:
     <form onSubmit={submit} className="fade-in mx-auto max-w-[820px] space-y-4">
       <BlogTitle eyebrow="管理员" title={article ? "编辑文章" : "写新文章"}
         desc={mirror
-          ? "Markdown 写作，可切换预览。这里保存的是这台设备上的本机副本，不会自动发布到线上；要上线请到主站修改。"
+          ? "Markdown 写作，可切换预览。保存到 NAS 后端并立即生效，镜像/APP 与 NAS 站看到的是同一份内容。"
           : "Markdown 写作，可切换预览。草稿只有管理员看得见，发布后所有访客可见。"} />
       <Field label="标题">
         <input {...FIELDS.saveArticle.title} aria-label="文章标题" value={title} onChange={(e) => setTitle(e.target.value)}
@@ -1095,26 +1094,26 @@ export function AboutPage({ articleCount, kpTotal, onArticles, onColumn, mirror 
           <AndroidAppDownloadButton variant="primary" />
         </div>
       </section>
-      {/* 主站入口（仅镜像/APP：主站本身不显示自跳链接） */}
+      {/* NAS 站入口（仅镜像/APP：账号与数据统一在 NAS 后端） */}
       {mirror && (
-        <section aria-label="主站入口" className="panel spot reveal relative mt-4 overflow-hidden p-5 sm:p-6">
+        <section aria-label="NAS 站入口" className="panel spot reveal relative mt-4 overflow-hidden p-5 sm:p-6">
           <div className="orb" aria-hidden="true"
             style={{ width: 220, height: 220, top: -100, right: -60, background: "var(--glow-magenta)", opacity: 0.4 }} />
           <div className="relative z-10 flex flex-wrap items-center gap-4">
             <div className="min-w-[230px] flex-1">
               <p className="mono text-xs tracking-[0.14em]" style={{ color: "var(--accent2-soft)" }}>
-                &gt; MAIN SITE · 主站
+                &gt; NAS BACKEND · 统一账号
               </p>
-              <h3 className="display-tight mt-1.5 text-[18px]">完整功能在主站</h3>
+              <h3 className="display-tight mt-1.5 text-[18px]">账号与 NAS 站统一</h3>
               <p className="mt-1 text-sm leading-[1.8] text-[var(--ink-muted)]">
-                你现在看的是镜像/APP 版。新账号邮箱验证码注册、找回密码、进度云同步都在主站，
-                点击一键跳转（需登录 Muse 账号打开）。
+                你现在看的是镜像/APP 版，注册、登录、找回密码和个人数据都走 NAS 后端，
+                与 NAS 站是同一个账号，在这里登录即可，不用跳转。
               </p>
               <p className="mono mt-1.5 break-all text-[12px] leading-relaxed text-[var(--ink-tertiary)]">
-                {MAIN_SITE_URL}
+                {NAS_SITE_URL}
               </p>
             </div>
-            <MainSiteButton label="一键跳转主站" />
+            <NasSiteButton label="打开 NAS 站" />
           </div>
         </section>
       )}
@@ -1157,14 +1156,15 @@ export function AccountPage({ onAuthed, mirror }: {
   const interactions = useRef(0);
 
   const authConfig = useQuery({
-    queryKey: ["auth-config", mirror ? "local" : "main"],
+    queryKey: ["auth-config", mirror ? "nas" : "main"],
     queryFn: () => api.getAuthConfig({}),
     staleTime: 30 * 1000,
+    retry: false,
   });
   const config = authConfig.data;
   const loginPow = usePowChallenge("login", tab === "login");
-  const registerPow = usePowChallenge("register", tab === "register" && !mirror);
-  const sendPow = usePowChallenge("send_code", !mirror && (tab === "register" || tab === "reset"));
+  const registerPow = usePowChallenge("register", tab === "register");
+  const sendPow = usePowChallenge("send_code", tab === "register" || tab === "reset");
   const resetPow = usePowChallenge("reset", tab === "reset");
 
   useEffect(() => {
@@ -1288,7 +1288,6 @@ export function AccountPage({ onAuthed, mirror }: {
       return;
     }
     if (tab === "register") {
-      if (mirror) return; // 镜像/APP 不提供注册，见引导面板
       if (!validEmail(email)) { setError("请输入正确的邮箱"); return; }
       if (username.trim() && username.trim().length < 2) {
         setError("用户名至少 2 个字符，也可以不填"); return;
@@ -1303,14 +1302,11 @@ export function AccountPage({ onAuthed, mirror }: {
       register.mutate();
       return;
     }
-    if (!mirror && !validEmail(identifier)) {
+    if (!validEmail(identifier)) {
       setError("请输入注册邮箱"); return;
     }
-    if (mirror && !identifier.trim()) {
-      setError("请输入本机账号的邮箱或用户名"); return;
-    }
-    if (!code.trim()) {
-      setError(mirror ? "请输入恢复码" : "请输入邮箱验证码"); return;
+    if (!/^\d{6}$/.test(code.trim())) {
+      setError("请输入邮箱收到的 6 位验证码"); return;
     }
     if (!validPassword(newPassword)) {
       setError("新密码需 8–72 位，并同时包含字母和数字"); return;
@@ -1321,10 +1317,10 @@ export function AccountPage({ onAuthed, mirror }: {
 
   const benefits = mirror
     ? [
-        ["点赞 · 收藏 · 评论", "在本机账号下记录互动"],
+        ["点赞 · 收藏 · 评论", "和站长、其他读者在文章下交流"],
         ["私人笔记", "每个知识点都能写自己的理解，只有你看得见"],
         ["错题本", "闪卡/抽题没记住的自动入册，反复复习到掌握"],
-        ["打卡与本机保存", "进度、收藏、笔记、错题保存在这台设备"],
+        ["打卡与云同步", "进度、收藏、笔记、错题跟 NAS 账号走，换设备登录还在"],
         ["继续学习", "首页直接续上上次学到的知识点或文章"],
       ]
     : [
@@ -1336,7 +1332,9 @@ export function AccountPage({ onAuthed, mirror }: {
       ];
   const activePow = tab === "login" ? loginPow : tab === "register" ? registerPow : resetPow;
   const pending = login.isPending || register.isPending || reset.isPending;
-  const registrationBlocked = !mirror && config &&
+  const backendOffline = !!mirror &&
+    (authConfig.isError || (config?.backend ? !config.backend.online : false));
+  const registrationBlocked = !!config &&
     (config.mode === "closed" ||
       (config.mode === "email" && !config.emailDeliveryConfigured));
 
@@ -1345,8 +1343,8 @@ export function AccountPage({ onAuthed, mirror }: {
     const message = pendingAuth?.message ?? pendingRecovery?.message ?? "";
     return (
       <div className="fade-in mx-auto max-w-[620px]">
-        <BlogTitle eyebrow="本机账号" title="请保存恢复码"
-          desc="镜像/APP 没有服务器发邮件，恢复码是忘记密码时重置本机账号的唯一凭证。它只显示这一次，站内只保存哈希。" />
+        <BlogTitle eyebrow="账号" title="请保存恢复码"
+          desc="恢复码只显示这一次，站内只保存哈希，请保存到安全的地方。" />
         <section className="panel spot space-y-4 p-5" aria-label="保存恢复码">
           <p className="text-sm leading-relaxed text-[var(--ink-muted)]">{message}</p>
           <p className="mono break-all rounded-xl p-4 text-center text-lg font-bold tracking-wide"
@@ -1386,8 +1384,8 @@ export function AccountPage({ onAuthed, mirror }: {
       <BlogTitle eyebrow="账号"
         title={tab === "login" ? "登录" : tab === "register" ? "注册" : "找回密码"}
         desc={mirror
-          ? "镜像/APP 已关闭本机注册：新账号统一到主站用邮箱验证码注册。已有本机账号（含本机管理员）可继续登录，点赞评论、笔记错题、进度和编辑保存在当前设备，与主站账号不互通。"
-          : "主站账号用邮箱注册，进度、收藏、笔记和错题跟账号云同步。站长用管理员账号登录后可直接增删改全部内容。"} />
+          ? "镜像/APP 与 NAS 站统一账号：邮箱验证码注册、登录、找回密码都在这里完成，收藏、进度、笔记和错题跟账号云同步。管理员 ruiao 登录后可直接增删改全部内容。"
+          : "账号用邮箱验证码注册，进度、收藏、笔记和错题跟账号云同步。站长用管理员账号登录后可直接增删改全部内容。"} />
       <div className="grid gap-4 sm:grid-cols-[1fr_320px]">
         <div>
           <div className="mb-4 flex rounded-full p-0.5" role="group" aria-label="登录、注册或找回密码"
@@ -1417,6 +1415,17 @@ export function AccountPage({ onAuthed, mirror }: {
               </label>
             </div>
 
+            {backendOffline && (
+              <div role="status" className="rounded-xl p-3 text-sm leading-relaxed"
+                style={{ background: "var(--danger-tint)", color: "var(--danger)" }}>
+                NAS 后端暂时不可达：文章和知识点仍可阅读，登录 / 注册 / 找回密码需要后端恢复后重试。
+                <button type="button" className="ml-2 font-semibold underline"
+                  onClick={() => { void authConfig.refetch(); activePow.refresh(); }}>
+                  重试连接
+                </button>
+              </div>
+            )}
+
             {tab === "login" && (
               <>
                 <Field label="邮箱或用户名">
@@ -1432,33 +1441,7 @@ export function AccountPage({ onAuthed, mirror }: {
               </>
             )}
 
-            {tab === "register" && mirror && (
-              <div className="space-y-3">
-                <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
-                  style={{ background: "var(--accent-tint)", color: "var(--ink-muted)" }}>
-                  注册必须有邮箱验证码。镜像/APP 是静态页面、没有服务器发邮件，
-                  发信密钥也不能放进前端代码，所以这里不再提供无验证码的本机注册。
-                </p>
-                <ol className="list-decimal space-y-2 pl-5 text-sm leading-[1.8] text-[var(--ink-muted)]">
-                  <li>点下方按钮一键跳转主站（需登录 Muse 账号打开），在主站里点「登录 / 注册 → 注册」。</li>
-                  <li>填邮箱、点「发送验证码」，把邮箱收到的 6 位验证码填回去即可注册并登录。</li>
-                  <li>已有本机账号不受影响：切到「登录」照常登录（含本机管理员），忘记密码可用恢复码在「找回密码」重置。</li>
-                </ol>
-                <MainSiteButton label="一键跳转主站注册" full />
-                <p className="mono break-all text-center text-[12px] leading-relaxed text-[var(--ink-tertiary)]">
-                  主站地址：{MAIN_SITE_URL}
-                </p>
-                <p className="text-[13px] leading-relaxed text-[var(--ink-subtle)]">
-                  等博客转到自己服务器后，镜像/APP 会接后端 API，届时这里也能直接邮箱验证码注册，全站统一账号。
-                </p>
-                <button type="button" className="btn-secondary w-full py-3"
-                  onClick={() => switchTab("login")}>
-                  已有本机账号，去登录
-                </button>
-              </div>
-            )}
-
-            {tab === "register" && !mirror && (
+            {tab === "register" && (
               <>
                 {authConfig.isPending && (
                   <p className="text-sm text-[var(--ink-subtle)]">正在读取注册方式…</p>
@@ -1472,7 +1455,9 @@ export function AccountPage({ onAuthed, mirror }: {
                 {config?.mode === "email" && !config.emailDeliveryConfigured && (
                   <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
                     style={{ background: "var(--danger-tint)", color: "var(--danger)" }}>
-                    站长尚未配置 SMTP 发信通道，暂时无法发送邮箱验证码。注册必须验证码，配置好发信后即可注册。
+                    {mirror
+                      ? "NAS 后端尚未配置发信通道，暂时无法发送邮箱验证码。注册必须验证码，配置好发信后即可注册。"
+                      : "站长尚未配置 SMTP 发信通道，暂时无法发送邮箱验证码。注册必须验证码，配置好发信后即可注册。"}
                   </p>
                 )}
                 <Field label="邮箱">
@@ -1506,7 +1491,7 @@ export function AccountPage({ onAuthed, mirror }: {
                         onChange={(e) => setCode(e.target.value)} className="input min-w-0 flex-1"
                         placeholder="6 位数字" />
                       <button type="button" onClick={requestCode}
-                        disabled={sendCode.isPending || cooldown > 0 || !config?.emailDeliveryConfigured}
+                        disabled={sendCode.isPending || cooldown > 0 || !config?.emailDeliveryConfigured || backendOffline}
                         className="btn-secondary shrink-0 px-4">
                         {cooldown > 0 ? `${cooldown} 秒后重发` : sendCode.isPending ? "发送中…" : "发送验证码"}
                       </button>
@@ -1520,36 +1505,34 @@ export function AccountPage({ onAuthed, mirror }: {
               <>
                 <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
                   style={{ background: "var(--accent-tint)", color: "var(--ink-muted)" }}>
-                  {mirror
-                    ? "本机账号无法发邮件找回密码。请输入注册时保存的恢复码；重置成功后会生成新恢复码，旧恢复码和旧登录都会失效。"
-                    : "输入注册邮箱并发送验证码。无论邮箱是否已注册，页面提示都相同；重置成功后全部旧登录失效。"}
+                  输入注册邮箱并发送验证码。无论邮箱是否已注册，页面提示都相同；重置成功后全部旧登录失效。
                 </p>
-                {!mirror && config && !config.emailDeliveryConfigured && (
+                {config && !config.emailDeliveryConfigured && !backendOffline && (
                   <p role="status" className="rounded-xl p-3 text-sm leading-relaxed"
                     style={{ background: "var(--danger-tint)", color: "var(--danger)" }}>
-                    站长尚未配置 SMTP 发信通道，暂时无法发送找回密码验证码。
+                    {mirror
+                      ? "NAS 后端尚未配置发信通道，暂时无法发送找回密码验证码。"
+                      : "站长尚未配置 SMTP 发信通道，暂时无法发送找回密码验证码。"}
                   </p>
                 )}
-                <Field label={mirror ? "邮箱或用户名" : "注册邮箱"}>
-                  <input {...FIELDS.resetPassword.email} aria-label={mirror ? "邮箱或用户名" : "注册邮箱"}
-                    type={mirror ? "text" : "email"} autoComplete="username" value={identifier}
+                <Field label="注册邮箱">
+                  <input {...FIELDS.resetPassword.email} aria-label="注册邮箱"
+                    type="email" autoComplete="username" value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)} className="input w-full" />
                 </Field>
-                <Field label={mirror ? "恢复码" : "邮箱验证码（10 分钟有效）"}>
+                <Field label="邮箱验证码（10 分钟有效）">
                   <div className="flex gap-2">
                     <input {...FIELDS.resetPassword.verificationCode}
-                      aria-label={mirror ? "恢复码" : "邮箱验证码"}
-                      inputMode={mirror ? "text" : "numeric"}
+                      aria-label="邮箱验证码"
+                      inputMode="numeric"
                       autoComplete="one-time-code" value={code}
                       onChange={(e) => setCode(e.target.value)} className="input min-w-0 flex-1"
-                      placeholder={mirror ? "RA-XXXX-XXXX-XXXX-XXXX" : "6 位数字"} />
-                    {!mirror && (
-                      <button type="button" onClick={requestCode}
-                        disabled={sendCode.isPending || cooldown > 0 || !config?.emailDeliveryConfigured}
-                        className="btn-secondary shrink-0 px-4">
-                        {cooldown > 0 ? `${cooldown} 秒后重发` : sendCode.isPending ? "发送中…" : "发送验证码"}
-                      </button>
-                    )}
+                      placeholder="6 位数字" />
+                    <button type="button" onClick={requestCode}
+                      disabled={sendCode.isPending || cooldown > 0 || !config?.emailDeliveryConfigured || backendOffline}
+                      className="btn-secondary shrink-0 px-4">
+                      {cooldown > 0 ? `${cooldown} 秒后重发` : sendCode.isPending ? "发送中…" : "发送验证码"}
+                    </button>
                   </div>
                 </Field>
                 <Field label="新密码（8–72 位，字母+数字）">
@@ -1560,7 +1543,6 @@ export function AccountPage({ onAuthed, mirror }: {
               </>
             )}
 
-            {!(mirror && tab === "register") && (
             <div className="flex items-center gap-2 text-[13px] text-[var(--ink-subtle)]" role="status">
               <span className="pulse-dot" aria-hidden="true" />
               <span>{activePow.statusText}，不用看图或滑块。</span>
@@ -1571,16 +1553,14 @@ export function AccountPage({ onAuthed, mirror }: {
                 </button>
               )}
             </div>
-            )}
             {notice && (
               <p role="status" className="text-sm leading-relaxed" style={{ color: "var(--success)" }}>
                 {notice}
               </p>
             )}
             <ErrorText text={error} />
-            {!(mirror && tab === "register") && (
             <button type="submit"
-              disabled={pending || !activePow.ready ||
+              disabled={pending || !activePow.ready || backendOffline ||
                 (tab === "register" && !!registrationBlocked)}
               className="btn-primary w-full py-3">
               {pending
@@ -1593,7 +1573,6 @@ export function AccountPage({ onAuthed, mirror }: {
                       ? "注册并登录"
                       : "重置密码"}
             </button>
-            )}
           </form>
         </div>
         <aside className="panel spot p-5" aria-label="登录后能做什么">
@@ -1608,8 +1587,8 @@ export function AccountPage({ onAuthed, mirror }: {
           </ul>
           <p className="mt-4 text-[13px] leading-relaxed text-[var(--ink-subtle)]">
             {mirror
-              ? "新注册统一走主站邮箱验证码；已有本机账号与主站账号不互通，换设备或清除浏览器数据后，本机数据不会自动跟过去。"
-              : "镜像/APP 已关闭本机注册，新账号都在主站邮箱验证码注册；已有本机账号与主站不互通，主站数据跟账号云同步。"}
+              ? "这里注册的账号与 NAS 站是同一个，换设备登录后收藏、进度、笔记和错题都还在。未登录时的学习进度保存在本机，登录后会自动合并到账号。"
+              : "镜像/APP 与 NAS 站已统一账号，在任何一端注册登录，数据都跟账号云同步。"}
           </p>
         </aside>
       </div>
@@ -1643,7 +1622,7 @@ export function KpEditor({ title, initial, saving, error, onSave, onCancel, mirr
     <form onSubmit={submit} className="fade-in mx-auto max-w-[820px] space-y-4">
       <BlogTitle eyebrow="管理员 · 知识点" title={title}
         desc={mirror
-          ? "保存到这台设备并立即生效，不会自动发布到线上；要上线请到主站修改。详解版可在这里手写覆盖。"
+          ? "保存到 NAS 后端并立即生效，镜像/APP 与 NAS 站同步。详解版可在这里手写覆盖。"
           : "保存后立即生效，不用碰 GitHub。详解版留空则登录后首次打开时生成；填了就以你写的为准。"} />
       <div className="grid grid-cols-2 gap-3">
         <Field label="所属模块">
@@ -1679,7 +1658,7 @@ export function KpEditor({ title, initial, saving, error, onSave, onCancel, mirr
         <textarea {...FIELDS.saveKp.extra} aria-label="易错点与追问" value={form.extra} rows={3}
           onChange={(e) => set({ extra: e.target.value })} className="input w-full" />
       </Field>
-      <Field label={mirror ? "详解版（手写覆盖本机内容）" : "详解版（手写覆盖，留空自动生成）"}>
+      <Field label="详解版（手写覆盖，留空自动生成）">
         <textarea {...FIELDS.saveKp.deep} aria-label="详解版内容" value={form.deep} rows={8}
           placeholder="核心结论→原理拆解→完整流程/源码走读→真实例子→易混对比→追问链→一句话收束。零废话。"
           onChange={(e) => set({ deep: e.target.value })} className="input w-full" />
@@ -1714,7 +1693,7 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
       index: kpId.startsWith("custom-") ? undefined : index,
       force: force > 0,
     }),
-    // 镜像版同样走 getDeep：静态数据层返回同步时内嵌的详解缓存。
+    // 镜像版走 NAS getDeep，NAS 不可达时静态层回退内嵌详解缓存。
     staleTime: Infinity,
     retry: false,
   });
@@ -1731,7 +1710,7 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
         </p>
         <p className="mt-2 text-sm leading-relaxed text-[var(--ink-subtle)]">
           按「核心结论 → 原理拆解 → 源码走读 → 真实例子 → 易混对比 → 追问链」逐段写，
-          每句都要有信息量。{mirror ? "详解内容已随镜像同步。" : "已缓存时直接读；未缓存时登录后生成约需半分钟。"}
+          每句都要有信息量。{mirror ? "优先读 NAS 上的详解，断网时用镜像内嵌副本。" : "已缓存时直接读；未缓存时登录后生成约需半分钟。"}
         </p>
       </section>
     );
@@ -1742,9 +1721,7 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
         <p className="text-[15px] leading-[1.8]" style={{ color: "var(--danger)" }}>
           详解版生成失败：{deep.error instanceof Error ? deep.error.message : "请重试"}
         </p>
-        {!mirror && (
-          <button type="button" onClick={regenerate} className="btn-secondary mt-3">重试生成</button>
-        )}
+        <button type="button" onClick={regenerate} className="btn-secondary mt-3">重试</button>
       </section>
     );
   }
@@ -1754,17 +1731,13 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
       <section aria-label="详解版未生成" className="panel p-5">
         <p className="eyebrow mb-2" style={{ color: "var(--accent-hover)" }}>详解版</p>
         <p className="text-[15px] leading-[1.8] text-[var(--ink-muted)]">
-          {mirror
-            ? "这个知识点的详解版还没同步到镜像。先看全面版讲解；本机管理员也可在编辑知识点时手写详解。"
-            : token
-              ? "这个知识点的详解版还没生成。点下方按钮生成并缓存，之后所有访客都能直接看。"
-              : "这个知识点的详解版还没生成。登录后即可生成并缓存，之后所有访客都能直接看。"}
+          {token
+            ? "这个知识点的详解版还没生成。点下方按钮生成并缓存，之后所有访客都能直接看。"
+            : "这个知识点的详解版还没生成。登录后即可生成并缓存，之后所有访客都能直接看。"}
         </p>
-        {!mirror && (
-          <button type="button" onClick={token ? regenerate : onLogin} className="btn-primary mt-4">
-            {token ? "生成详解版" : "登录后生成详解版"}
-          </button>
-        )}
+        <button type="button" onClick={token ? regenerate : onLogin} className="btn-primary mt-4">
+          {token ? "生成详解版" : "登录后生成详解版"}
+        </button>
       </section>
     );
   }
@@ -1818,7 +1791,7 @@ export function DeepView({ kpId, moduleId, index, token, isAdmin, mirror, onLogi
         <p className="eyebrow mb-2">一句话收束</p>
         <p className="text-[16px] leading-[1.8]" style={{ color: "var(--ink)" }}>{d.summary}</p>
       </section>
-      {isAdmin && !mirror && (
+      {isAdmin && (
         <button type="button" onClick={regenerate} className="btn-secondary mt-4">
           不满意？重新生成详解版
         </button>
