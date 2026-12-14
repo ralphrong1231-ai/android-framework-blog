@@ -29,8 +29,9 @@
 - 安全：密码 PBKDF2-SHA256 600000 轮加盐哈希；验证码只存哈希，10 分钟过期、
   60 秒重发冷却、最多尝试 5 次；全部 Drizzle 参数化查询；评论/笔记/昵称做长度与
   控制字符校验并由 React 文本节点转义；头像只允许预设白名单；原文链接只允许 http/https；
-  管理员接口服务端校验；敏感接口限流；错误信息打码。独立部署会话为 HttpOnly Cookie
-  （SameSite=Lax，HTTPS 时 Secure），并做 Origin 检查与安全响应头
+  管理员接口服务端校验；敏感接口限流；错误信息打码。独立部署同源会话为 HttpOnly Cookie
+  （SameSite=Lax，HTTPS 时 Secure）；GitHub 镜像/APP 跨域调用走 CORS 白名单 +
+  Authorization: Bearer token，与 NAS 站统一账号；并做 Origin 检查与安全响应头
 
 ## 本地开发
 
@@ -71,13 +72,14 @@ docker compose up -d --build
 | `PORT` | 监听/映射端口，默认 3000 |
 | `DATABASE_PATH` | SQLite 文件路径 |
 | `ADMIN_INITIAL_PASSWORD` | 管理员 ruiao 首次创建的初始密码；留空随机生成到日志和 `.private/` |
-| `REGISTRATION_MODE` | 注册模式默认值：`email` / `open` / `closed` |
+| `REGISTRATION_MODE` | 注册模式默认值：`email`（邮箱验证码）/ `closed`，没有免验证码模式 |
 | `POW_DIFFICULTY` | 无感知 PoW 难度默认值，10–22 |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | SMTP 服务器；465 直连 TLS 填 `SMTP_SECURE=true`，587 自动 STARTTLS |
 | `SMTP_USER` / `SMTP_PASS` | SMTP 用户名与授权码/应用专用密码 |
 | `SMTP_FROM` / `SMTP_FROM_NAME` | 发件邮箱与发件人名称 |
 | `TRUST_PROXY` | 只有可信反向代理后才填 `true`，用于真实 IP 限流与 HTTPS 判断 |
 | `COOKIE_SECURE` | HTTPS 部署填 `true`，会话 Cookie 加 Secure |
+| `CORS_ALLOWED_ORIGINS` | 跨域白名单追加（逗号分隔）；默认已放行 GitHub 镜像与 APP WebView 来源 |
 | `AI_API_KEY` / `AI_BASE_URL` / `AI_MODEL` | 详解版生成（OpenAI 兼容接口），可不填 |
 
 ## 管理员账号与发信配置
@@ -123,15 +125,14 @@ sqlite3 data/blog.db ".backup backup-$(date +%F).db"
 - **持久化**：`./data` 与 `./.private` 必须挂 volume 并纳入私有备份，别只备份代码；
   数据库含加密存储的 SMTP 密码，`.private` 可能含初始管理员密码，
   两者都绝不能提交公开仓库
-- **镜像/APP 注册**：注册必须邮箱验证码，静态镜像没有服务器发邮件，已关闭
-  无验证码本机注册，新账号统一到主站注册；主站地址
-  https://muse.ai/library/artifacts/android-framework-mian-shi-xue-xi-ji-hua
-  （打开需登录 Muse 账号），镜像/APP 的注册引导、页脚、关于页与首页提示
-  均可一键跳转主站，主站本身不显示自跳链接；转到自己服务器后，镜像/APP 接
-  本后端 API 统一邮箱验证码注册、全站统一账号。此前已注册的本机账号
-  （含本机管理员 `ruiao`）可继续登录，蜜罐+PoW+本地限流、密码本地哈希、
-  恢复码找回，数据保存在当前设备，与主站账号不互通，
-  本机增删改不会自动发布到线上
+- **镜像/APP 统一账号（NAS 后端）**：GitHub 镜像与 Android APP 直接调用本后端
+  API（生产地址 https://crossdesk-nas.tail17f146.ts.net），邮箱验证码注册、
+  登录、找回密码、个人中心、收藏/进度/笔记/错题本全部与 NAS 站同一账号云同步；
+  注册必须验证码，没有免验证码路径。跨域由 `standalone/server.ts` 的 CORS
+  白名单放行（镜像域名 + APP WebView 来源，可用 `CORS_ALLOWED_ORIGINS` 追加），
+  跨域会话用 Bearer token，同源仍走 HttpOnly Cookie。NAS 不可达时镜像降级为
+  内嵌文章/知识点/详解离线阅读，登录区提示后端暂时不可达并可重试；
+  未登录进度与旧版本地账号数据在首次登录同名/同邮箱账号时自动合并到云端
 - **详解版**：首次打开某知识点详解时生成并缓存进数据库；未配 `AI_API_KEY`
   时只能读已缓存/管理员手写的详解，其余功能不受影响。主站已生成的 254 条
   详解缓存在主站数据库里（随数据库备份走），GitHub 镜像已把 254 条
