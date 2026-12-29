@@ -6,28 +6,30 @@ import type { Actions } from "../../server/src/actions";
 import { BATCHES, MODULES, type StudyModule } from "./data/modules";
 import { QUESTIONS, SESSIONS, type Question } from "./data/questions";
 import {
-  COMPARE_TABLES,
-  MOCK_PLAN,
-  PROJECTS,
-  QUICK_REFS,
-  SOURCE_MAP,
-  WEEKLY_CHECKLIST,
+COMPARE_TABLES,
+MOCK_PLAN,
+PROJECTS,
+QUICK_REFS,
+SOURCE_MAP,
+WEEKLY_CHECKLIST,
 } from "./data/extras";
 import { POSTS, postUrl } from "./data/posts";
 import {
-  ALL_KP, DELETED_KP, KNOWLEDGE, TOTAL_KP, kpKey, rebuildKnowledge, type KpRef,
+ALL_KP, DELETED_KP, KNOWLEDGE, TOTAL_KP, kpKey, rebuildKnowledge, type KpRef,
 } from "./data/knowledge";
 import {
-  AccountPage, AndroidAppDownloadButton, ANDROID_APP_DOWNLOAD_URL, ANDROID_APP_META, ArticleEditor, ArticlePage,
-  NAS_SITE_URL,
-  ArticleRow, ArticlesPage, AboutPage,
-  AvatarBadge, CategoriesPage, DeepView, KpEditor, PROFILE, ProfileMetaChips, SkillChips,
-  displayName, fmtDate,
-  type Article, type ArticleFormValues, type BlogUser, type KpFormValues,
+AccountPage, AndroidAppDownloadButton, ANDROID_APP_DOWNLOAD_URL, ANDROID_APP_META, ArticleEditor, ArticlePage,
+NAS_SITE_URL,
+ArticleRow, ArticlesPage, AboutPage,
+AvatarBadge, CategoriesPage, DeepView, KpEditor, PROFILE, ProfileMetaChips, SkillChips,
+displayName, fmtDate,
+type Article, type ArticleFormValues, type BlogUser, type KpFormValues,
 } from "./blog";
+import { DailyPage } from "./daily";
+import { DAILY_EXCLUDED, DAILY_INCLUDED } from "./data/daily";
 import {
-  NoteEditor, PersonalCenter, streakOf, todayStr,
-  type HistoryItem, type NoteItem, type WrongItem,
+NoteEditor, PersonalCenter, streakOf, todayStr,
+type HistoryItem, type NoteItem, type WrongItem,
 } from "./personal";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -41,6 +43,7 @@ type View =
   | { kind: "article"; id: number }
   | { kind: "articleEdit"; id: number | null }
   | { kind: "categories" }
+  | { kind: "daily" }
   | { kind: "about" }
   | { kind: "account" }
   | { kind: "column" }
@@ -142,6 +145,7 @@ const I = {
   tag: "M12 2H2v10l9.3 9.3a1 1 0 0 0 1.4 0l8.6-8.6a1 1 0 0 0 0-1.4Zm-5 6h.01",
   user: "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z",
   star: "m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21 7 14.2 2 9.3l6.9-1Z",
+  calendar: "M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm-1 5h16M8 3v4m8-4v4m-8 7h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01",
 };
 
 /* ---------- 小组件 ---------- */
@@ -375,6 +379,7 @@ const BLOG_NAV: { kind: View["kind"]; label: string; icon: string }[] = [
   { kind: "articles", label: "文章", icon: I.pen },
   { kind: "categories", label: "分类 / 标签", icon: I.tag },
   { kind: "column", label: "专栏 · Framework 学习", icon: I.layers },
+  { kind: "daily", label: "每日面试题记录", icon: I.calendar },
   { kind: "about", label: "关于", icon: I.user },
 ];
 const NAV_ITEMS: { kind: View["kind"]; label: string; icon: string }[] = [
@@ -1114,6 +1119,8 @@ export function App({ blog = false }: { blog?: boolean }) {
             />
           ) : view.kind === "projects" ? (
             <Projects expanded={expandedProject} setExpanded={setExpandedProject} />
+          ) : view.kind === "daily" ? (
+            <DailyPage />
           ) : view.kind === "mock" ? (
             <Mock records={state.data?.mockRecords ?? []} loadError={state.isError}
               token={token} canEdit={!!user} loggedIn={!!user} mirror={mirror}
@@ -1160,6 +1167,8 @@ export function App({ blog = false }: { blog?: boolean }) {
                   onClick={() => go({ kind: "categories" })}>分类 / 标签</button>
                 <button type="button" className="min-h-0 text-[var(--ink-subtle)]"
                   onClick={() => go({ kind: "column" })}>Framework 专栏</button>
+                <button type="button" className="min-h-0 text-[var(--ink-subtle)]"
+                  onClick={() => go({ kind: "daily" })}>每日面试题</button>
                 <button type="button" className="min-h-0 text-[var(--ink-subtle)]"
                   onClick={() => go({ kind: "about" })}>关于</button>
                 {mirror && (
@@ -1296,6 +1305,11 @@ function Sidebar({ blog, view, progress, activeModuleId, user, articleCount, art
               {item.label}
               {item.kind === "articles" && (
                 <span className="mono ml-auto text-xs text-[var(--ink-tertiary)]">{articleCount}</span>
+              )}
+              {item.kind === "daily" && (
+                <span className="mono ml-auto text-xs text-[var(--ink-tertiary)]">
+                  {DAILY_INCLUDED.length + DAILY_EXCLUDED.length}
+                </span>
               )}
             </button>
           );

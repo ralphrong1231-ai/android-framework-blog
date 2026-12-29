@@ -3,10 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
-
-const FIELDS = actionFields<typeof Actions>();
 import { MODULES } from "./data/modules";
 import { usePowChallenge } from "./authSecurity";
+
+const FIELDS = actionFields<typeof Actions>();
 
 // 列表只带摘要；正文打开文章时按需拉（静态镜像的文章自带 body，故为可选）。
 export type Article = ApiResponse<typeof api, "getBlog">["articles"][number] & { body?: string };

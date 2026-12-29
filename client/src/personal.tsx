@@ -4,7 +4,7 @@ import { api } from "./api";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import {
-  AVATAR_PRESETS, AvatarBadge, BlogTitle, displayName, fmtDate, type BlogUser,
+AVATAR_PRESETS, AvatarBadge, BlogTitle, displayName, fmtDate, type BlogUser,
 } from "./blog";
 
 const FIELDS = actionFields<typeof Actions>();
