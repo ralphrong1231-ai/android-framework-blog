@@ -21,6 +21,52 @@ export interface DailyExcluded {
 export const DAILY_INCLUDED: DailyIncluded[] = [
   {
     date: "2026-12-30",
+    topic: "Service 启动方式与生命周期",
+    question: "startService 和 bindService 有什么区别？Service 的生命周期怎么走？onStartCommand 返回值有什么用？前台服务为什么不能随便用？",
+    answer: `## 先说结论
+
+一句话：**startService 是「命令式」启动——启动后独立运行，调用方退出它还在，直到 stopService/stopSelf；bindService 是「绑定式」——和调用方绑定，所有绑定方解绑后它就销毁。** 两种方式可以混用，混用时 stop 和全部 unbind 两个条件都满足，Service 才真正销毁。
+
+## 分步拆解
+
+### 1. startService：命令式，独立运行
+
+调用方发一个 Intent 过去，Service 就跑起来了，之后和调用方没关系，调用方销毁它也不受影响。要停只能显式 stopService，或者 Service 自己 stopSelf。适合「下个命令就走」的场景：下载、播放、后台采集这类不需要调用方持续交互的任务。缺点是调用方拿不到 Service 的引用，没法直接调它的方法、拿它的状态，只能靠广播、回调或再 bind 一次。
+
+### 2. bindService：绑定式，有引用、共生死
+
+bind 后系统把 onBind 返回的 IBinder 交给调用方，调用方通过它调 Service 的方法。同进程时拿到的是本地对象（LocalBinder），直接强转就能调；跨进程才需要 AIDL 生成的代理、走 Binder 通信。绑定是引用计数的：多个调用方可以 bind 同一个 Service，最后一个解绑时 onUnbind → onDestroy。调用方进程死了，绑定自动断开。所以 bind 适合「要持续交互」的场景，比如音乐播放器界面要控制播放状态、读进度。
+
+### 3. 生命周期怎么走
+
+start 方式：onCreate → onStartCommand →（多次 start 只重复走 onStartCommand，不重复 onCreate）→ onDestroy。bind 方式：onCreate → onBind → onUnbind → onDestroy。注意 onCreate 只走一次，这点面试常挖坑。还有一个细节：onUnbind 返回 true 时，下次 bind 会走 onRebind 而不是 onBind，这个知道即可。
+
+### 4. onStartCommand 返回值：被杀后怎么办
+
+返回值决定进程被系统回收后 Service 的命运：START_STICKY 系统会在资源允许时重建 Service，但 Intent 为空（适合播放器这类「状态在自己手里」的）；START_NOT_STICKY 不重建（适合一次性任务，杀了就杀了）；START_REDELIVER_INTENT 重建并重新投递最后一个 Intent（适合下载这类「命令不能丢」的）。答的时候带一句适用场景，别只背常量名。
+
+### 5. 前台服务：优先级高，但受管控
+
+startForeground 必须发一个常驻通知，换来的是进程优先级大幅提高、很难被回收。但代价是用户可见、且 Android 12 起后台启动前台服务受限（很多场景启动会直接抛异常），Android 14 还要求声明前台服务类型。滥用会被系统和应用商店管控。能用 WorkManager 的延时任务就别用前台服务；只有用户明确感知、正在进行的任务（播放、导航、录音、运动采集）才值得上。
+
+## 失分点（这题最容易栽的三处）
+
+- **说 bindService 必须跨进程**：同进程 bind 拿到本地对象，跨进程才走 AIDL/Binder。面试官常在这里追问你到底用过哪种。
+- **说多次 start 会多次 onCreate**：onCreate 只走一次，重复的是 onStartCommand；stop 一次就停，不需要和 start 次数配对。
+- **把 Service 当线程**：Service 是组件，默认跑在主线程，耗时活仍要自己开线程/协程；它管的是生命周期和进程优先级，不是并发。
+
+## 追问预备
+
+- **Service 和 Thread 怎么选？** 要脱离界面独立运行、要进程优先级和生命周期管理用 Service；纯后台计算开线程即可。IntentService 已被 WorkManager 取代，答时提一句显新。
+- **后台服务被杀怎么排查？** 先看进程优先级和 oom_adj、是不是前台服务、有没有进电量优化白名单，再看 logcat 里 AMS 的 killing 记录。不要一上来就说保活手段，先定位是被谁杀、为什么杀。
+- **和项目挂钩怎么讲？** 智能穿戴的 Sensor/心率/计步后台采集就是典型场景：为什么要用前台服务、常驻通知怎么处理、被系统回收后靠 START_STICKY 怎么恢复、数据怎么补——带量产案例讲，比背生命周期有说服力得多。
+
+## 背诵关键词
+
+startService 命令式独立运行、stop 才停；bindService 绑定式拿引用、全部解绑才销毁；onCreate 只走一次、重复 start 只走 onStartCommand；返回值管被杀后重建与否（STICKY 重建 Intent 空、NOT_STICKY 不重建、REDELIVER 重投递）；前台服务发常驻通知换优先级，Android 12 起后台启动受限，能用 WorkManager 别滥用。`,
+  },
+  {
+    date: "2026-12-30",
     topic: "Android 系统开机流程",
     question: "从按下电源键到 Launcher 显示，中间发生了什么？init、Zygote、SystemServer 各自负责什么？开机慢怎么定位？Direct Boot 是什么？",
     answer: `## 先说结论
